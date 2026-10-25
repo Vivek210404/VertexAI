@@ -1,8 +1,25 @@
 import React from 'react'
 import { BrowserRouter, Route, Routes } from 'react-router-dom'
 import Dashboard from './pages/Dashboard'
+import { useEffect } from 'react'
+import { useDispatch } from 'react-redux'
+import { getMe } from './features/me'
+import { setUserdata } from './redux/userSlice'
 
 const App = () => {
+  const dispatch=useDispatch()
+  useEffect(()=>{
+    const getUser=async () => {
+      try {
+        const data=await getMe()
+        console.log(data)
+        dispatch(setUserdata(data))
+      } catch (error) {
+        console.log(error)
+      }
+    }
+    getUser()
+  },[])
 
   return (
     <BrowserRouter>
