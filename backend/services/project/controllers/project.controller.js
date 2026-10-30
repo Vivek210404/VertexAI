@@ -115,3 +115,33 @@ export const toggleProjectStar = async (req, res) => {
     return res.status(500).json({success: false,message: error.message});
   }
 };
+
+
+// Delete Project
+export const deleteProject = async (req, res) => {
+  try {
+    const userId =req.headers["x-user-id"];
+
+    if (!userId) {
+      return res.status(401).json({success: false,message: "User ID is required"});
+    }
+
+    const project =await Project.findOneAndDelete({_id: req.params.id,owner: userId});
+
+    if (!project) {
+      return res.status(404).json({
+        success: false,
+        message: "Project not found",
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: "Project deleted successfully",
+      projectId: project._id,
+    });
+
+  } catch (error) {
+    return res.status(500).json({success: false,message: error.message});
+  }
+};
