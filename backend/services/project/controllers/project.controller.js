@@ -38,3 +38,29 @@ export const getProjects = async (req, res) => {
 
 
 // Get project by id
+export const getProjectById = async (req, res) => {
+  try {
+    const userId =req.headers["x-user-id"];
+
+    if (!userId) {
+      return res.status(401).json({success: false,message: "User ID is required"});
+    }
+
+    const project =await Project.findOne({_id: req.params.id,owner: userId});
+
+    if (!project) {
+      return res.status(404).json({success: false,message: "Project not found"});
+    }
+
+    project.lastOpenedAt =new Date();
+
+    await project.save();
+
+    return res.json({success: true,project});
+  } catch (error) {
+    return res.status(500).json({success: false,message: error.message});
+  }
+};
+
+
+// Get Starred Projects
