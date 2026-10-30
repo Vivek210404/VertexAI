@@ -1,0 +1,40 @@
+import Project from "../models/project.model.js";
+
+// Create Project
+export const createProject = async (req,res) => {
+    try {
+        const userId = req.headers["x-user-id"];
+        if (!userId) return res.status(401).json({success: false,message: "User ID is required",});
+
+        const {name, description}=req.body;
+        const project = await Project.create({
+            owner: userId,
+            name,
+            description
+        });
+        return res.status(201).json({success: true,project});
+    
+    } catch (error) {
+        return res.status(500).json({success: false,message: error.message});
+    }
+}
+
+
+// Get al projects
+export const getProjects = async (req, res) => {
+  try {
+    const userId =req.headers["x-user-id"];
+
+    if (!userId) return res.status(401).json({success: false,message: "User ID is required"});
+
+    const projects =await Project.find({owner: userId}).sort({updatedAt: -1,});
+
+    return res.json({success: true,projects});
+
+  } catch (error) {
+    return res.status(500).json({success: false,message: error.message});
+  }
+};
+
+
+// Get project by id
