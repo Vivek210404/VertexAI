@@ -80,3 +80,38 @@ export const getStarredProjects = async (req, res) => {
     return res.status(500).json({success: false,message: error.message});
   }
 };
+
+
+// Toggle Starred
+export const toggleProjectStar = async (req, res) => {
+  try {
+    const userId =req.headers["x-user-id"];
+
+    if (!userId) {
+      return res.status(401).json({success: false,message: "User ID is required"});
+    }
+
+    const project =await Project.findOne({_id: req.params.id,owner: userId});
+
+    if (!project) {
+      return res.status(404).json({success: false,message: "Project not found"});
+    }
+
+    project.starred =!project.starred;
+
+    await project.save();
+
+    return res.json({
+      success: true,
+      message:
+        project.starred
+          ? "Project starred successfully"
+          : "Project unstarred successfully",
+
+      project,
+    });
+
+  } catch (error) {
+    return res.status(500).json({success: false,message: error.message});
+  }
+};
