@@ -64,3 +64,19 @@ export const getProjectById = async (req, res) => {
 
 
 // Get Starred Projects
+export const getStarredProjects = async (req, res) => {
+  try {
+    const userId =req.headers["x-user-id"];
+
+    if (!userId) {
+      return res.status(401).json({success: false,message: "User ID is required"});
+    }
+
+    const projects =await Project.find({owner: userId,starred: true}).sort({updatedAt: -1});
+
+    return res.json({success: true,projects,});
+
+  } catch (error) {
+    return res.status(500).json({success: false,message: error.message});
+  }
+};
