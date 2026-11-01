@@ -18,6 +18,6 @@ export const getProjects = async (name, description) => {
         return data
     } catch (error) {
         console.log(error)
-        return null
+        return null;
     }
 }
