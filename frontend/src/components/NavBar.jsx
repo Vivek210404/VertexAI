@@ -1,10 +1,13 @@
 import { useState, useRef, useEffect } from "react";
 import { Sun, Moon, ChevronDown, LogOut } from "lucide-react";
+import { logout } from "../features/logout";
+import { useDispatch } from "react-redux";
 
 export default function Navbar({ user, onLogout }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [isDark, setIsDark] = useState(true);
   const menuRef = useRef(null);
+  const dispatch=useDispatch();
 
   const name = user?.name || "Guest";
   const email = user?.email || "";
@@ -14,6 +17,10 @@ export default function Navbar({ user, onLogout }) {
     .join("")
     .slice(0, 2)
     .toUpperCase();
+
+    const handleLogout=async () => {
+        await logout();
+    }
 
   // Init theme from saved preference (defaults to dark, matching the design)
   useEffect(() => {
@@ -104,10 +111,7 @@ export default function Navbar({ user, onLogout }) {
               </div>
 
               <button
-                onClick={() => {
-                  setMenuOpen(false);
-                  onLogout?.();
-                }}
+                onClick={handleLogout}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13px] text-red-500 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors duration-150"
               >
                 <LogOut size={15} />
