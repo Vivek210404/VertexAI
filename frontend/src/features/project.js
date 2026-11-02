@@ -33,3 +33,39 @@ export const getProjectById = async (id) => {
         return null;
     }
 }
+
+
+// Get starred projects
+export const getStarredProjects = async () => {
+    try {
+        const {data}=await api.get("/api/project/starred")
+        return data
+    } catch (error) {
+        console.log(error)
+        return null;
+    }
+}
+
+
+// toggle star
+export const toggleProjectStar = async (id) => {
+    try {
+        const {data}=await api.get(`/api/project/${id}`)
+        return data
+    } catch (error) {
+        console.log(error)
+        return null;
+    }
+}
+
+
+// delete project
+export const deleteProject = async (id) => {
+    try {
+        const {data}=await api.delete(`/api/project/${id}`)
+        return data
+    } catch (error) {
+        console.log(error)
+        return null;
+    }
+}
