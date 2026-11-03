@@ -7,9 +7,11 @@ import { useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { setUserdata } from "../redux/userSlice";
 import NavBar from "../components/NavBar";
+import SideBar from "../components/SideBar";
 
 const Dashboard = () => {
   const [loading, setLoading] = useState(false);
+  const [activeSession, setActiveSession] = useState("projects")
   const dispatch = useDispatch();
   const { userData } = useSelector((state) => state.user);
 
@@ -60,6 +62,9 @@ const Dashboard = () => {
       <div className="pointer-events-none absolute right-0 top-1/3 hidden h-[500px] w-[500px] rounded-full bg-white/[0.03] blur-[130px] dark:block"/>
       <div className="relative flex min-h-0 flex-1 flex-col">
         <NavBar/>
+        <div className='flex min-h-0 flex-1'>
+          <SideBar activeSession={activeSession} setActiveSession={setActiveSession}/>
+        </div>
       </div>
     </div>
   );
