@@ -11,7 +11,7 @@ import SideBar from "../components/SideBar";
 
 const Dashboard = () => {
   const [loading, setLoading] = useState(false);
-  const [activeSession, setActiveSession] = useState("projects")
+  const [activeSession, setActiveSession] = useState("projects");
   const dispatch = useDispatch();
   const { userData } = useSelector((state) => state.user);
 
@@ -58,12 +58,21 @@ const Dashboard = () => {
 
   return (
     <div className="relative flex h-screen w-full flex-col overflow-hidden bg-slate-50 transition-colors duration-300 dark:bg-[#07070c]">
-      <div className="pointer-events-none absolute -top-40 left-1/3 hidden h-[700px] w-[700px] rounded-full bg-white/[0.04] blur-[140px] dark:block"/>
-      <div className="pointer-events-none absolute right-0 top-1/3 hidden h-[500px] w-[500px] rounded-full bg-white/[0.03] blur-[130px] dark:block"/>
+      <div className="pointer-events-none absolute -top-40 left-1/3 hidden h-[700px] w-[700px] rounded-full bg-white/[0.04] blur-[140px] dark:block" />
+      <div className="pointer-events-none absolute right-0 top-1/3 hidden h-[500px] w-[500px] rounded-full bg-white/[0.03] blur-[130px] dark:block" />
       <div className="relative flex min-h-0 flex-1 flex-col">
-        <NavBar/>
-        <div className='flex min-h-0 flex-1'>
-          <SideBar activeSession={activeSession} setActiveSession={setActiveSession}/>
+        <NavBar />
+        <div className="flex min-h-0 flex-1">
+          <SideBar
+            activeSession={activeSession}
+            setActiveSession={setActiveSession}
+          />
+          <div
+            className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6 lg:px-8 lg:py-8
+ [scrollbar-width:thin] [scrollbar-color:rgba(100,116,139,0.35)_transparent] [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-300 [&::-webkit-scrollbar-thumb]:border-2 [&::-webkit-scrollbar-thumb]:border-solid [&::-webkit-scrollbar-thumb]:border-transparent [&::-webkit-scrollbar-thumb]:bg-clip-padding hover:[&::-webkit-scrollbar-thumb]:bg-slate-400 dark:[&::-webkit-scrollbar-thumb]:bg-white/10 dark:hover:[&::-webkit-scrollbar-thumb]:bg-white/20"
+          >
+            
+          </div>
         </div>
       </div>
     </div>
