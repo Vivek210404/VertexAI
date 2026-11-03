@@ -128,6 +128,7 @@ export const toggleProjectStar = async (req, res) => {
 
     const key=`starred-projects-${userId}`;
     await redis.del(key);
+    await redis.del(`projects-${userId}`)
 
     return res.json({
       success: true,
