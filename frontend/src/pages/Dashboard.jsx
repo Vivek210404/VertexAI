@@ -274,7 +274,7 @@ function Dashboard() {
 "
               >
                 {projects?.map((p, i) => (
-                  <ProjectCard project={p} />
+                  <ProjectCard key={p._id} project={p} />
                 ))}
               </div>
             )}

@@ -1,10 +1,10 @@
 import api from "../utils/axios"
 
 // Create Project
-export const createProject = async (name, description) => {
+export const createProject = async ({name, description}) => {
     try {
         const {data}=await api.post("/api/project",{name,description})
-        return data
+        return data.project
     } catch (error) {
         console.log(error)
         return null
@@ -39,7 +39,7 @@ export const getProjectById = async (id) => {
 export const getStarredProjects = async () => {
     try {
         const {data}=await api.get("/api/project/starred")
-        return data
+        return Array.isArray(data) ? data : data.projects
     } catch (error) {
         console.log(error)
         return null;
@@ -50,7 +50,7 @@ export const getStarredProjects = async () => {
 // toggle star
 export const toggleProjectStar = async (id) => {
     try {
-        const {data}=await api.get(`/api/project/${id}`)
+        const {data}=await api.patch(`/api/project/${id}/star`)
         return data
     } catch (error) {
         console.log(error)
