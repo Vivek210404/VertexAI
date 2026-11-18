@@ -25,6 +25,7 @@ const App = () => {
     <BrowserRouter>
       <Routes>
         <Route path='/' element={<Dashboard/>}/>
+        <Route path='/project/:id' element={<Dashboard/>}/>
       </Routes>
     </BrowserRouter>
   )
