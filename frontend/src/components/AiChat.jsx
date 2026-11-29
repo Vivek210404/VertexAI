@@ -79,6 +79,9 @@ function AiChat({ projectId, history = [], reloadTree }) {
 
     }
     const handleChat = async () => {
+        const msg = message.trim()
+
+    if (!msg || loading) return
         setLoading(true)
         try {
             setMessages((prev)=>[...prev,{role:"user",content:message}])

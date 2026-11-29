@@ -41,7 +41,19 @@ export const createFolder= async (req,res)=>{
         if(!projectId || !name || !parentId){
             return res.status(400).json({message:"projectId,parentId and name are required!"})
         }
-       
+        const parent = await File.findOne({
+            _id: parentId,
+            owner: userId,
+            projectId,
+            type: "folder",
+            isDeleted: false,
+        })
+
+        if (!parent) {
+            return res.status(400).json({
+                message: "Valid parent folder not found",
+            })
+        }
         const exist=await File.findOne({
             name,
             projectId,
@@ -128,6 +140,7 @@ export const updateFile=async (req,res)=>{
         if(name){
             file.name=name
             const extension=name.includes(".")?name.split(".").pop():""
+            file.extension = extension
         }
 
         if(content!==undefined){
@@ -150,9 +163,19 @@ export const deleteFile=async (req,res)=>{
 
         const userId=req.headers["x-user-id"]
         
-        const file=await File.findByIdAndUpdate(req.params.id,{
-            isDeleted:true
-        })
+        const file = await File.findOneAndUpdate(
+        {
+            _id: req.params.id,
+            owner: userId,
+            isDeleted: false,
+        },
+        { isDeleted: true },
+        { new: true }
+        )
+
+        if (!file) {
+        return res.status(404).json({ message: "file not found" })
+        }
 
        
         return res.status(200).json(file)

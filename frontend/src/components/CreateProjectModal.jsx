@@ -4,6 +4,7 @@ import { X } from 'lucide-react'
 import { createProject } from '../features/project'
 import { useDispatch } from 'react-redux'
 import { addNewProject } from '../redux/projectSlice'
+import { createRootFolder } from "../features/file"
 function CreateProjectModal({ openModal, onClose }) {
     const [name, setName] = useState("")
     const [description, setDescription] = useState("")
@@ -13,6 +14,15 @@ function CreateProjectModal({ openModal, onClose }) {
         setLoading(true)
         const data = await createProject({ name, description })
         if (data) {
+            const rootFolder = await createRootFolder({
+            projectId: data._id,
+            projectName: data.name,
+            })
+
+            if (!rootFolder) {
+            setLoading(false)
+            return
+            }
             dispatch(addNewProject(data))
             onClose()
         }

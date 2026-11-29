@@ -3,7 +3,6 @@ import React, { useEffect, useState } from 'react'
 import { getFileIcon } from '../utils/customizeIcon'
 import { Check, Circle, Loader2, Save, X } from 'lucide-react'
 import { updateFile } from '../features/file'
-import { act } from 'react'
 import MonacoEditor from '@monaco-editor/react';
 
 function Editor({ activeTab,
@@ -11,13 +10,15 @@ function Editor({ activeTab,
   setOpenTabs,
   setActiveTab }) {
 
+    const [saving, setSaving] = useState(false)
+    const [justSaved, setJustSaved] = useState(false)
+    const [code, setCode] = useState("")
+
     useEffect(()=>{
        setCode(activeTab?.content)
     },[activeTab])
 
-  const [saving, setSaving] = useState(false)
-  const [justSaved, setJustSaved] = useState(false)
-  const [code, setCode] = useState("")
+  
 
   const handleCloseTab = (e,id) => {
     e.stopPropagation()
@@ -46,7 +47,15 @@ function Editor({ activeTab,
     if (!activeTab) return;
     try {
       setSaving(true)
-      await updateFile({ name: activeTab?.name, content: code, id: activeTab?._id })
+      const updatedFile = await updateFile({
+        name: activeTab.name,
+        content: code,
+        id: activeTab._id,
+      })
+
+      if (!updatedFile) {
+        throw new Error("File could not be saved")
+      }
       setActiveTab({ ...activeTab, content: code })
       setOpenTabs((tabs) => tabs.map((tab) => tab._id == activeTab._id ? { ...tab, content: code } : tab))
       setSaving(false)

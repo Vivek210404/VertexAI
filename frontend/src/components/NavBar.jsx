@@ -26,7 +26,7 @@ function NavBar() {
   };
 
   useEffect(() => {
-    if (typeof window == undefined) return;
+    if (typeof window === "undefined") return;
     const theme = window.localStorage.getItem("theme");
     const dark = theme ? theme == "dark" : true;
     document.documentElement.classList.toggle("dark", dark);

@@ -31,7 +31,7 @@ function ProjectPage() {
   const dispatch = useDispatch()
   const handleGetProject = async () => {
     const data = await getProjectById(id)
-    dispatch(setCurrentProject(data))
+    dispatch(setCurrentProject(data?.project))
   }
   const loadTree = async () => {
     const data = await getTree(id)
