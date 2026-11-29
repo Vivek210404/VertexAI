@@ -1,4 +1,4 @@
-import { api } from "../utils/axios"
+import  api  from "../utils/axios"
 
 export const createRootFolder=async ({projectId,projectName}) => {
     try {
