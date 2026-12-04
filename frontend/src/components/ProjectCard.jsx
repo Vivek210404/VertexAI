@@ -17,8 +17,9 @@ function ProjectCard({ project }) {
     }
     const handleDelete = async () => {
         setLoadingDelete(true)
-        await deleteProject(project?._id)
-        dispatch(setDeleteProject(project?._id))
+        const result = await deleteProject(project?._id)
+        if (result?.success) dispatch(setDeleteProject(project?._id))
+        else window.alert('Could not delete the project. Please try again.')
         setLoadingDelete(false)
     }
 

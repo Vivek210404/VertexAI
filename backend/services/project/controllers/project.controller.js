@@ -89,7 +89,7 @@ export const getStarredProjects = async (req, res) => {
     }
 
     // implementing redis
-    const key=`starred-projects-${userId}`;
+    const key=`starred-projects-v2-${userId}`;
     let result=await redis.get(key);
     if(result){
         return res.status(200).json(JSON.parse(result));
@@ -126,7 +126,7 @@ export const toggleProjectStar = async (req, res) => {
 
     await project.save();
 
-    const key=`starred-projects-${userId}`;
+    const key=`starred-projects-v2-${userId}`;
     await redis.del(key);
     await redis.del(`projects-${userId}`)
 
@@ -164,8 +164,7 @@ export const deleteProject = async (req, res) => {
       });
     }
 
-    const key=`projects-${userId}`;
-    await redis.del(key);
+    await redis.del(`projects-${userId}`, `starred-projects-v2-${userId}`);
 
     return res.json({
       success: true,
