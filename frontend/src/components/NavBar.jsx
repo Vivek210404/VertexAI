@@ -21,8 +21,9 @@ function NavBar() {
     .toUpperCase();
 
   const handleLogout = async () => {
-    await logout();
-    dispatch(setUserdata(null));
+    const result = await logout();
+    if (result) dispatch(setUserdata(null));
+    else window.alert("Logout failed. Please try again.");
   };
 
   useEffect(() => {
