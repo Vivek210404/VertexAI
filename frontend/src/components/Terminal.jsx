@@ -4,9 +4,10 @@ import { FitAddon } from '@xterm/addon-fit';
 import "@xterm/xterm/css/xterm.css"
 import { io } from "socket.io-client"
 import {Eraser} from "lucide-react"
-function Terminal({ projectId, userId }) {
+function Terminal({ projectId, userId, tree }) {
   const containerRef = useRef()
   const terminalRef = useRef()
+  const socketRef = useRef()
   const [connected, setConnected] = useState(false)
   useEffect(() => {
     if (!projectId || !userId) return;
@@ -51,6 +52,7 @@ function Terminal({ projectId, userId }) {
       transports: ["websocket"],
       withCredentials: true
     })
+    socketRef.current = socket
 
     socket.on("connect", () => {
       setConnected(true)
@@ -66,8 +68,11 @@ function Terminal({ projectId, userId }) {
     socket.on("terminal:ready", () => {
       fitTerminal()
       socket.emit("terminal:resize", { rows: terminal.rows, cols: terminal.cols })
+      socket.emit("terminal:sync")
       terminal.focus()
     })
+
+    socket.on("terminal:sync-needed", () => socket.emit("terminal:sync"))
 
     const input = terminal.onData((data) => {
       if (!socket.connected) return;
@@ -109,11 +114,19 @@ function Terminal({ projectId, userId }) {
       containerRef?.current?.removeEventListener("click", focusTerminal)
       input.dispose()
       socket.disconnect()
+      socketRef.current = null
       terminal.dispose()
     }
 
 
   }, [projectId, userId])
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (socketRef.current?.connected) socketRef.current.emit("terminal:sync")
+    }, 500)
+    return () => clearTimeout(timer)
+  }, [tree])
 
   const clearTerminal = () => {
     const terminal = terminalRef.current

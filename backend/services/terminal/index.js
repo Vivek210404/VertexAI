@@ -103,19 +103,19 @@ const getTree = async (
 const writeNodes = async (nodes, directory) => {
   if (!Array.isArray(nodes)) return;
 
-  for (const node of nodes) {
+  await Promise.all(nodes.map(async (node) => {
     const name = safeName(node.name)
     const target = path.join(directory, name)
     if (node.type === "folder") {
       await fs.mkdir(target, { recursive: true })
       await writeNodes(node.children || [], target)
-      continue;
+      return;
     }
     if (node.type === "file") {
       await fs.mkdir(path.dirname(target), { recursive: true })
       await fs.writeFile(target, node.content || "", "utf8")
     }
-  }
+  }))
 
 }
 
@@ -216,6 +216,28 @@ io.on("connection", (socket) => {
     const session = sessions.get(socket.id)
     if (!session) return;
     session.ptyProcess.write(String(data))
+  })
+
+  socket.on("terminal:sync", async () => {
+    const session = sessions.get(socket.id)
+    if (!session) return
+    if (session.syncing) {
+      session.syncPending = true
+      return
+    }
+    session.syncing = true
+    try {
+      await syncProject(session.projectId, session.userId)
+      socket.emit("terminal:synced")
+    } catch (error) {
+      send(socket, `\r\n\x1b[31mProject sync failed: ${error.message}\x1b[0m\r\n`)
+    } finally {
+      session.syncing = false
+      if (session.syncPending) {
+        session.syncPending = false
+        socket.emit("terminal:sync-needed")
+      }
+    }
   })
 
   socket.on("terminal:resize", ({ cols, rows }) => {

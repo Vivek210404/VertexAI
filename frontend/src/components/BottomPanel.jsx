@@ -3,7 +3,7 @@ import { motion } from "motion/react"
 import { TerminalSquare, X } from 'lucide-react'
 import Terminal from './Terminal'
 import { useSelector } from 'react-redux'
-function BottomPanel({ projectId,
+function BottomPanel({ projectId, tree,
   onClose }) {
     const {currentProject}=useSelector(state=>state.project)
     projectId=currentProject?._id
@@ -34,7 +34,7 @@ function BottomPanel({ projectId,
       </div>
 
       <div className='min-h-0 flex-1'>
-          <Terminal projectId={projectId} userId={userId}/>
+          <Terminal projectId={projectId} userId={userId} tree={tree}/>
       </div>
 
     </motion.div>

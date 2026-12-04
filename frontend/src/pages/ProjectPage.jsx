@@ -202,6 +202,7 @@ function ProjectPage() {
               <div className='max-h-[45vh] md:max-h-none'>
                 <BottomPanel
                   projectId={id}
+                  tree={tree}
                   onClose={() => setShowBottomPanel(false)}
                 />
               </div>
