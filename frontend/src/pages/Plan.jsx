@@ -1,8 +1,10 @@
 import { ArrowLeft, Check, Crown, Currency, Sparkles, Zap } from 'lucide-react';
-import React from 'react'
+import React, { useState } from 'react'
 import { useNavigate } from 'react-router-dom';
 import { motion } from "motion/react"
 import { createPayment, verifyPayment } from '../features/payment';
+import { useDispatch, useSelector } from 'react-redux';
+import { setUserdata } from '../redux/userSlice';
 const plans = [
     {
         key: "free",
@@ -67,12 +69,17 @@ const plans = [
 
 function Plan() {
     const navigate = useNavigate()
+    const dispatch = useDispatch()
+    const { userData } = useSelector((state) => state.user)
+    const [payingFor, setPayingFor] = useState(null)
+    const currentPlan = userData?.plan || "free"
 
     const handlePayment = async (plan) => {
         try {
-            if (plan.key == "free" || plan.current) return;
+            if (plan.key === "free" || plan.key === currentPlan || payingFor) return;
+            setPayingFor(plan.key)
             const data = await createPayment(plan.key)
-            console.log(data)
+            if (!data?.order) throw new Error("Could not create payment order")
             const options = {
                 key: data.key_id,
                 amount: data.order.amount,
@@ -83,7 +90,12 @@ function Plan() {
                 handler: async (response) => {
                     const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = response
                     const data = await verifyPayment({ razorpay_order_id, razorpay_payment_id, razorpay_signature })
-                    console.log(data)
+                    if (!data?.user) throw new Error("Payment was not verified")
+                    dispatch(setUserdata(data.user))
+                    setPayingFor(null)
+                },
+                modal: {
+                    ondismiss: () => setPayingFor(null)
                 },
                 theme: {
                     color:
@@ -95,6 +107,7 @@ function Plan() {
             razorpay.open()
         } catch (error) {
             console.log(error)
+            setPayingFor(null)
         }
     }
     return (
@@ -174,6 +187,7 @@ function Plan() {
                 <div className='grid gap-5 md:grid-cols-3'>
                     {plans.map((plan, index) => {
                         const Icon = plan.icon
+                        const isCurrentPlan = plan.key === currentPlan
                         return (
                             <motion.div
                                 key={plan.name}
@@ -286,6 +300,7 @@ function Plan() {
 
                                 <button
                                     onClick={() => handlePayment(plan)}
+                                    disabled={isCurrentPlan || Boolean(payingFor)}
                                     className={`
                     mt-5
                     w-full
@@ -294,7 +309,7 @@ function Plan() {
                     text-xs
                     font-semibold
                     transition
-                    ${plan.current
+                    ${isCurrentPlan
                                             ? `
                           cursor-default
                           bg-slate-100
@@ -318,7 +333,7 @@ function Plan() {
                           dark:text-slate-900
                         `
                                         }
-                  `}>   {plan.button}
+                  `}>   {payingFor === plan.key ? "Processing..." : isCurrentPlan ? "Current Plan" : plan.button}
 
                                 </button>
 

@@ -27,6 +27,11 @@ const userSchema = new mongoose.Schema({
         type:Number,
         default:100,
         min:0
+    },
+    plan: {
+        type: String,
+        enum: ["free", "pro", "team"],
+        default: "free"
     }
 },{
     timestamps: true

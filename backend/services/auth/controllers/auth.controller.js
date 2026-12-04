@@ -4,6 +4,27 @@ import User from "../models/user.model.js"
 import crypto from "crypto"
 import redis from "../../../shared/redis/redis.js"
 
+const toSessionUser = (user) => ({
+  _id: user._id,
+  name: user.name,
+  email: user.email,
+  avatar: user.avatar,
+  credits: user.credits,
+  plan: user.plan || "free"
+})
+
+const refreshSessionUser = async (user) => {
+  const sessionId = await redis.get(`user-session-${user._id}`)
+  if (!sessionId) return
+
+  await redis.set(
+    `session-${sessionId}`,
+    JSON.stringify(toSessionUser(user)),
+    "EX",
+    7 * 24 * 60 * 60
+  )
+}
+
 export const login=async (req,res)=>{
     try {
         const { token } = req.body
@@ -22,14 +43,10 @@ export const login=async (req,res)=>{
         }
 
         const sessionId = crypto.randomUUID()
-        await redis.set(`user-session-${user?._id}`, sessionId, "EX", 7 * 24 * 60 * 60)
-        await redis.set(`session-${sessionId}`, JSON.stringify({
-            _id: user._id,
-            name: user.name,
-            email: user.email,
-            avatar: user.avatar,
-            credits: user.credits
-        }), "EX", 7 * 24 * 60 * 60)
+        await Promise.all([
+          redis.set(`user-session-${user._id}`, sessionId, "EX", 7 * 24 * 60 * 60),
+          redis.set(`session-${sessionId}`, JSON.stringify(toSessionUser(user)), "EX", 7 * 24 * 60 * 60)
+        ])
 
         res.cookie("session", sessionId, {
             httpOnly: true,
@@ -38,7 +55,7 @@ export const login=async (req,res)=>{
             maxAge: 7 * 24 * 60 * 60 * 1000
         })
 
-        return res.status(200).json(user)
+        return res.status(200).json(toSessionUser(user))
     } catch (error) {
         return res.status(500).json({ message: `login error ${error}` })
     }
@@ -71,20 +88,13 @@ export const deductCredits = async (req, res) => {
         $inc: {
           credits: -amount
         }
-      }, { returnDocument: "after" }).select("credits")
+      }, { returnDocument: "after" }).select("_id name email avatar credits plan")
 
     if (!user) {
       return res.status(401).json({ message: "insufficient credits" })
     }
-    const sessionId = await redis.get(`user-session-${userId}`)
-    await redis.set(`session-${sessionId}`, JSON.stringify({
-      name: user.name,
-      _id: user._id,
-      email: user.email,
-      avatar: user.avatar,
-      credits: user.credits
-    }), "EX", 7 * 24 * 60 * 60)
-return res.status(200).json({ credits:user.credits })
+    await refreshSessionUser(user)
+    return res.status(200).json({ credits:user.credits })
   } catch (error) {
        return res.status(500).json({ message: `deduct credits ${error}` })
   }
@@ -92,29 +102,20 @@ return res.status(200).json({ credits:user.credits })
 
 export const addCredits = async (req, res) => {
   try {
-    const { userId,credits } = req.body
-    console.log("credits",credits)
+    const { userId, credits, plan } = req.body
     if (!userId) {
       return res.status(401).json({ message: "userId not found" })
     }
    
-    const user=await User.findById(userId)
-
+    const update = { $inc: { credits: Number(credits) } }
+    if (plan) update.$set = { plan }
+    const user = await User.findByIdAndUpdate(userId, update, { new: true })
     if (!user) {
       return res.status(401).json({ message: "user not found" })
     }
 
-    user.credits=(user.credits || 0) + Number(credits)
-    await user.save()
-    const sessionId = await redis.get(`user-session-${userId}`)
-    await redis.set(`session-${sessionId}`, JSON.stringify({
-      name: user.name,
-      _id: user._id,
-      email: user.email,
-      avatar: user.avatar,
-      credits: user.credits
-    }), "EX", 7 * 24 * 60 * 60)
-return res.status(200).json(user.credits)
+    await refreshSessionUser(user)
+    return res.status(200).json(toSessionUser(user))
   } catch (error) {
        return res.status(500).json({ message: `add credits ${error}` })
   }

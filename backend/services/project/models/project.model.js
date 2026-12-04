@@ -48,5 +48,8 @@ const projectSchema = new mongoose.Schema(
   }
 );
 
+projectSchema.index({ owner: 1, updatedAt: -1 });
+projectSchema.index({ owner: 1, starred: 1, updatedAt: -1 });
+
 const Project= mongoose.model("Project", projectSchema);
 export default Project

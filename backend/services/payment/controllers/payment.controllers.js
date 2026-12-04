@@ -76,7 +76,8 @@ export const verify = async (req, res) => {
         }
 
         const payment=await Payment.findOne({
-            razorpayOrderId:razorpay_order_id
+            razorpayOrderId:razorpay_order_id,
+            userId
         })
 
         if(!payment){
@@ -88,8 +89,6 @@ export const verify = async (req, res) => {
         }
 
         const generatedSignature=crypto.createHmac("sha256",process.env.RAZORPAY_KEY_SECRET).update(`${razorpay_order_id}|${razorpay_payment_id}`).digest("hex")
-        console.log("gensig",generatedSignature)
-        console.log("razsig",razorpay_signature)
         if( generatedSignature !==  razorpay_signature
 ){
             payment.status="failed"
@@ -101,10 +100,14 @@ export const verify = async (req, res) => {
         payment.razorpayPaymentId=razorpay_payment_id
         await payment.save()
         
-        const data=await addCredits({userId,credits:payment.credits})
+        const user = await addCredits({userId, credits: payment.credits, plan: payment.plan})
+        if (!user) {
+            throw new Error("Could not update the user's subscription")
+        }
 
        return res.status(200).json({
-           message:"payment verified"
+           message:"payment verified",
+           user
         })
           
 

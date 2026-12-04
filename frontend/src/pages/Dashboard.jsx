@@ -27,34 +27,46 @@ function Dashboard() {
 
   const handleLogin = async () => {
     setLoading(true);
-    const result = await signInWithPopup(auth, googleProvider);
-    const token = await result.user.getIdToken();
-    const data = await login(token);
-    dispatch(setUserdata(data));
-    setLoading(false);
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      const token = await result.user.getIdToken();
+      const data = await login(token);
+      if (data) dispatch(setUserdata(data));
+    } catch (error) {
+      console.error("Sign-in failed", error);
+    } finally {
+      setLoading(false);
+    }
   };
 
   const fetchAllProjects = async () => {
     setLoadingProjects(true);
-    const data = await getProjects();
-    dispatch(setProjects(data));
-    setLoadingProjects(false);
+    try {
+      const data = await getProjects();
+      if (Array.isArray(data)) dispatch(setProjects(data));
+    } finally {
+      setLoadingProjects(false);
+    }
   };
 
   const fetchStarredProjects = async () => {
     setLoadingProjects(true);
-    const data = await getStarredProjects();
-    dispatch(setProjects(data));
-    setLoadingProjects(false);
+    try {
+      const data = await getStarredProjects();
+      if (Array.isArray(data)) dispatch(setProjects(data));
+    } finally {
+      setLoadingProjects(false);
+    }
   };
 
   useEffect(() => {
+    if (!userData) return;
     if (activeSession == "projects") {
       fetchAllProjects();
     } else {
       fetchStarredProjects();
     }
-  }, [activeSession, userData]);
+  }, [activeSession, userData?._id]);
 
   if (!userData) {
     return (
