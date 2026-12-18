@@ -1,37 +1,42 @@
 import { AnimatePresence, motion } from 'motion/react'
-import React, { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { getFileIcon } from '../utils/customizeIcon'
 import { Check, Circle, Loader2, Save, X } from 'lucide-react'
 import { updateFile } from '../features/file'
 import MonacoEditor from '@monaco-editor/react';
 
-function Editor({ activeTab,
-  openTabs,
-  setOpenTabs,
-  setActiveTab }) {
+function Editor({ activeTab, openTabs, openFile, closeTab, fileSaved }) {
+  const [drafts, setDrafts] = useState({})
+  const [saveStates, setSaveStates] = useState({})
 
-    const [saving, setSaving] = useState(false)
-    const [justSaved, setJustSaved] = useState(false)
-    const [code, setCode] = useState("")
+  const id = activeTab?._id
+  const code = drafts[id] ?? activeTab?.content ?? ""
+  const status = saveStates[id]
+  const saving = status === "saving"
+  const justSaved = status === "saved" && code === activeTab?.content
 
-    useEffect(()=>{
-       setCode(activeTab?.content)
-    },[activeTab])
+  useEffect(() => {
+    if (status !== "saved") return
+    const timer = setTimeout(() => {
+      setSaveStates(prev => ({ ...prev, [id]: undefined }))
+    }, 1500)
+    return () => clearTimeout(timer)
+  }, [id, status])
 
-  
-
-  const handleCloseTab = (e,id) => {
-    e.stopPropagation()
-    const result = openTabs.filter((tab) => tab._id !== id)
-    setOpenTabs(result)
-    if(activeTab?._id===id){
-      setActiveTab(result.length?result[result.length-1]:null)
-      console.log(result)
-      console.log(activeTab)
-    }
+  const setCode = (text) => {
+    // Reverting an edit should let later AI updates show through.
+    setDrafts(prev => ({
+      ...prev,
+      [id]: !saving && text === activeTab.content ? undefined : text
+    }))
   }
 
-  if(!activeTab)return (
+  const handleCloseTab = (e, id) => {
+    e.stopPropagation()
+    closeTab(id)
+  }
+
+  if (!activeTab) return (
     <div className='flex flex-1 flex-col items-center justify-center gap-3 bg-[#0a0a0c] text-zinc-600'>
         <div className='flex h-14 w-14 items-center justify-center rounded-2xl border border-white/[0.06] bg-white/[0.02]'>
          <Circle  size={22} className="text-zinc-700"/>
@@ -44,30 +49,30 @@ function Editor({ activeTab,
   )
 
   const save = async () => {
-    if (!activeTab) return;
-    try {
-      setSaving(true)
-      const updatedFile = await updateFile({
-        name: activeTab.name,
-        content: code,
-        id: activeTab._id,
-      })
+    if (saving) return
 
-      if (!updatedFile) {
+    setSaveStates(prev => ({ ...prev, [id]: "saving" }))
+    try {
+      const updatedFile = await updateFile({ id, content: code })
+      if (updatedFile?._id !== id) {
         throw new Error("File could not be saved")
       }
-      setActiveTab({ ...activeTab, content: code })
-      setOpenTabs((tabs) => tabs.map((tab) => tab._id == activeTab._id ? { ...tab, content: code } : tab))
-      setSaving(false)
-      setJustSaved(true)
-      setTimeout(() => {
-        setJustSaved(false)
-      }, 1500)
+
+      fileSaved(updatedFile)
+      // Keep any edits made while this request was in flight.
+      setDrafts(prev => {
+        if (prev[id] !== code) return prev
+        const next = { ...prev }
+        delete next[id]
+        return next
+      })
+      setSaveStates(prev => ({ ...prev, [id]: "saved" }))
     } catch (error) {
-      setSaving(false)
-      console.log(error)
+      setSaveStates(prev => ({ ...prev, [id]: "failed" }))
+      console.error("Save failed:", error)
     }
   }
+
   const ActiveIcon = getFileIcon(activeTab?.name).icon
   const activeColor = getFileIcon(activeTab?.name).color
   return (
@@ -80,11 +85,12 @@ function Editor({ activeTab,
 
             return (
               <motion.div
+                key={tab._id}
                 initial={{ opacity: 0, width: 0 }}
                 animate={{ opacity: 1, width: "auto" }}
                 exit={{ opacity: 0, width: 0 }}
                 transition={{ duration: 0.15 }}
-                onClick={() => setActiveTab(tab)}
+                onClick={() => openFile(tab)}
                 className={`group relative flex h-full cursor-pointer items-center gap-2 whitespace-nowrap border-r border-white/[0.05] px-3.5 transition-colors ${active ? "bg-[#0a0a0c] text-white" : "text-zinc-500 hover:bg-white/[0.02] hover:text-zinc-300"
                   }`}
 
@@ -92,6 +98,9 @@ function Editor({ activeTab,
 
                 <Icon size={14} className={`${color}`} />
                 <span className='text-[13px]'>{tab?.name}</span>
+                {drafts[tab._id] !== undefined && (
+                  <span className="h-2 w-2 rounded-full bg-sky-400" title="Unsaved changes" />
+                )}
 
                 <button className="rounded p-0.5 text-zinc-500 opacity-0 hover:bg-white/10 hover:text-white group-hover:opacity-100"
 
@@ -123,7 +132,8 @@ function Editor({ activeTab,
 
 
 
-        <motion.div
+        <motion.button
+          type="button"
           whileHover={{ scale: 1.03 }}
           whileTap={{ scale: 0.97 }}
           onClick={save}
@@ -176,12 +186,18 @@ function Editor({ activeTab,
             }
           </AnimatePresence>
 
-        </motion.div>
+        </motion.button>
+        {status === "failed" && (
+          <span role="alert" className="text-xs text-red-400">
+            Save failed. Your edits are still here. Try again.
+          </span>
+        )}
 
       </div>
 
       <div className='min-h-0 flex-1'>
         <MonacoEditor
+          key={id}
           height="100%"
           theme="vs-dark"
           language={activeTab?.language || "plaintext"}

@@ -1,4 +1,4 @@
-import React from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import TopBar from '../components/TopBar'
 import ActivityBar from '../components/ActivityBar'
 import { AnimatePresence, motion } from 'motion/react'
@@ -7,8 +7,6 @@ import { useParams } from 'react-router-dom'
 import { getProjectById } from '../features/project'
 import { useDispatch } from 'react-redux'
 import { setCurrentProject } from '../redux/projectSlice'
-import { useEffect } from 'react'
-import { useState } from 'react'
 import { getTree } from '../features/file'
 import { Bot, Code2, Eye, Files, Maximize2, Minimize2, TerminalSquare } from 'lucide-react'
 import Preview from '../components/Preview'
@@ -16,38 +14,80 @@ import Editor from '../components/Editor'
 import BottomPanel from '../components/BottomPanel'
 import AiChat from '../components/AiChat'
 
+function indexFiles(nodes, files = new Map()) {
+  for (const node of nodes) {
+    if (node.type === "file") {
+      files.set(node._id, node)
+    } else {
+      indexFiles(node.children ?? [], files)
+    }
+  }
+  return files
+}
+
+function patchFile(nodes, saved) {
+  return nodes.map(node => {
+    if (node._id === saved._id) return { ...node, ...saved }
+    if (!node.children?.length) return node
+    return { ...node, children: patchFile(node.children, saved) }
+  })
+}
+
 function ProjectPage() {
   const { id } = useParams()
   const [showExplorer, setShowExplorer] = useState(true)
   const [showAiChat, setShowAiChat] = useState(true)
-  const [showTerminal, setShowTerminal] = useState(true)
   const [showPreview, setShowPreview] = useState(false)
   const [isPreviewFullScreen, setIsPreviewFullScreen] = useState(false)
   const [tree, setTree] = useState([])
   const [mobilePane, setMobilePane] = useState("explorer")
-  const [openTabs, setOpenTabs] = useState([])
-  const [activeTab, setActiveTab] = useState(null)
+  const [tabIds, setTabIds] = useState([])
+  const [activeId, setActiveId] = useState(null)
+  const pendingLoad = useRef(null)
   const [showBottomPanel, setShowBottomPanel] = useState(true)
   const dispatch = useDispatch()
-  const handleGetProject = async () => {
-    const data = await getProjectById(id)
-    dispatch(setCurrentProject(data?.project))
-  }
-  const loadTree = async () => {
-    const data = await getTree(id)
-    setTree(data)
-  }
 
-  useEffect(() => {
-    handleGetProject()
-    loadTree()
+  // Explorer, Preview and the open tabs all read the same saved files.
+  const files = useMemo(() => indexFiles(tree), [tree])
+  const openTabs = tabIds.map(tabId => files.get(tabId)).filter(Boolean)
+  const activeTab = files.get(activeId) ?? openTabs.at(-1) ?? null
+
+  const loadTree = useCallback(() => {
+    const request = getTree(id)
+    pendingLoad.current = request
+    return request.then(data => {
+      // AI events can start several refreshes before the first one finishes.
+      if (pendingLoad.current !== request) return
+      pendingLoad.current = null
+      if (Array.isArray(data)) setTree(data)
+    })
   }, [id])
 
+  useEffect(() => {
+    const handleGetProject = async () => {
+      const data = await getProjectById(id)
+      dispatch(setCurrentProject(data?.project))
+    }
+    handleGetProject()
+    loadTree()
+  }, [id, dispatch, loadTree])
+
   const openFile = (file) => {
-    const exist = openTabs.find(tab => tab._id == file._id)
-    if (!exist) setOpenTabs(prev => [...prev, file])
-    setActiveTab(file)
+    setTabIds(ids => ids.includes(file._id) ? ids : [...ids, file._id])
+    setActiveId(file._id)
     setShowPreview(false)
+  }
+
+  const closeTab = (tabId) => {
+    setTabIds(ids => ids.filter(id => id !== tabId))
+    setActiveId(current => current === tabId ? null : current)
+  }
+
+  const fileSaved = (saved) => {
+    setTree(nodes => patchFile(nodes, saved))
+
+    // Replace any refresh that started before this save was confirmed.
+    if (pendingLoad.current) loadTree()
   }
 
   return (
@@ -155,16 +195,17 @@ function ProjectPage() {
 
 
           <div className='flex min-h-0 flex-1 overflow-hidden'>
-            {showPreview ? (
-              <Preview tree={tree} />
-            ) :
-
+            {showPreview && <Preview tree={tree} />}
+            <div className={showPreview ? "hidden" : "flex min-w-0 flex-1"}>
               <Editor
+                key={id}
                 activeTab={activeTab}
                 openTabs={openTabs}
-                setOpenTabs={setOpenTabs}
-                setActiveTab={setActiveTab}
-              />}
+                openFile={openFile}
+                closeTab={closeTab}
+                fileSaved={fileSaved}
+              />
+            </div>
           </div>
 
 
