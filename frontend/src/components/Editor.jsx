@@ -5,15 +5,34 @@ import { Check, Circle, Loader2, Save, X } from 'lucide-react'
 import { updateFile } from '../features/file'
 import MonacoEditor from '@monaco-editor/react';
 
-function Editor({ activeTab, openTabs, openFile, closeTab, fileSaved }) {
+const languages = new Map([
+  ["js", "javascript"], ["jsx", "javascript"], ["mjs", "javascript"], ["cjs", "javascript"],
+  ["ts", "typescript"], ["tsx", "typescript"], ["py", "python"], ["md", "markdown"],
+  ["yml", "yaml"], ["htm", "html"], ["html", "html"], ["css", "css"], ["json", "json"]
+])
+
+function Editor({ activeTab, openTabs, openFile, closeTab, fileSaved, reloadTree }) {
   const [drafts, setDrafts] = useState({})
   const [saveStates, setSaveStates] = useState({})
 
   const id = activeTab?._id
-  const code = drafts[id] ?? activeTab?.content ?? ""
+  const draft = drafts[id]
+  const code = draft?.text ?? activeTab?.content ?? ""
   const status = saveStates[id]
   const saving = status === "saving"
   const justSaved = status === "saved" && code === activeTab?.content
+  const conflict = draft && !saving && draft.base !== activeTab.content && draft.text !== activeTab.content
+  const hasDrafts = openTabs.some(tab => drafts[tab._id] && drafts[tab._id].text !== tab.content)
+
+  useEffect(() => {
+    if (!hasDrafts) return
+    const warnOnExit = event => {
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener("beforeunload", warnOnExit)
+    return () => window.removeEventListener("beforeunload", warnOnExit)
+  }, [hasDrafts])
 
   useEffect(() => {
     if (status !== "saved") return
@@ -27,13 +46,22 @@ function Editor({ activeTab, openTabs, openFile, closeTab, fileSaved }) {
     // Reverting an edit should let later AI updates show through.
     setDrafts(prev => ({
       ...prev,
-      [id]: !saving && text === activeTab.content ? undefined : text
+      [id]: !saving && text === activeTab.content ? undefined : {
+        text,
+        base: prev[id]?.base ?? activeTab.content
+      }
     }))
   }
 
-  const handleCloseTab = (e, id) => {
+  const handleCloseTab = (e, tab) => {
     e.stopPropagation()
-    closeTab(id)
+    const tabId = tab._id
+    if (saveStates[tabId] === "saving") return
+    if (drafts[tabId] && drafts[tabId].text !== tab.content &&
+        !window.confirm(`Discard unsaved changes to "${tab.name}"?`)) return
+    setDrafts(prev => ({ ...prev, [tabId]: undefined }))
+    setSaveStates(prev => ({ ...prev, [tabId]: undefined }))
+    closeTab(tabId)
   }
 
   if (!activeTab) return (
@@ -50,10 +78,11 @@ function Editor({ activeTab, openTabs, openFile, closeTab, fileSaved }) {
 
   const save = async () => {
     if (saving) return
+    if (conflict && !window.confirm("This file changed since you started editing. Overwrite the newer version?")) return
 
     setSaveStates(prev => ({ ...prev, [id]: "saving" }))
     try {
-      const updatedFile = await updateFile({ id, content: code })
+      const updatedFile = await updateFile({ id, content: code, expectedUpdatedAt: activeTab.updatedAt }, reloadTree)
       if (updatedFile?._id !== id) {
         throw new Error("File could not be saved")
       }
@@ -61,23 +90,32 @@ function Editor({ activeTab, openTabs, openFile, closeTab, fileSaved }) {
       fileSaved(updatedFile)
       // Keep any edits made while this request was in flight.
       setDrafts(prev => {
-        if (prev[id] !== code) return prev
-        const next = { ...prev }
-        delete next[id]
-        return next
+        const latest = prev[id]
+        if (!latest) return prev
+        return {
+          ...prev,
+          [id]: latest.text === updatedFile.content ? undefined : { ...latest, base: updatedFile.content }
+        }
       })
       setSaveStates(prev => ({ ...prev, [id]: "saved" }))
-    } catch (error) {
+    } catch {
       setSaveStates(prev => ({ ...prev, [id]: "failed" }))
-      console.error("Save failed:", error)
     }
   }
 
-  const ActiveIcon = getFileIcon(activeTab?.name).icon
-  const activeColor = getFileIcon(activeTab?.name).color
+  const { icon: ActiveIcon, color: activeColor } = getFileIcon(activeTab.name)
+  const extension = activeTab.name.split(".").pop().toLowerCase()
   return (
-    <div className='flex flex-1 flex-col bg-[#0a0a0c]'>
-      <div className='flex h-10 shrink-0 items-center overflow-x-auto border-b border-white/[0.06] bg-[#111113]/90'>
+    <div className='flex min-w-0 flex-1 flex-col bg-[#0a0a0c]'
+      onKeyDownCapture={event => {
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "s") {
+          event.preventDefault()
+          event.stopPropagation()
+          if (!event.repeat) save()
+        }
+      }}
+    >
+      <div className='mr-24 flex h-10 shrink-0 items-center overflow-x-auto border-b border-white/[0.06] bg-[#111113]/90 sm:mr-52'>
         <AnimatePresence initial={false}>
           {openTabs.map((tab) => {
             const active = activeTab?._id == tab?._id
@@ -98,13 +136,15 @@ function Editor({ activeTab, openTabs, openFile, closeTab, fileSaved }) {
 
                 <Icon size={14} className={`${color}`} />
                 <span className='text-[13px]'>{tab?.name}</span>
-                {drafts[tab._id] !== undefined && (
+                {drafts[tab._id] && drafts[tab._id].text !== tab.content && (
                   <span className="h-2 w-2 rounded-full bg-sky-400" title="Unsaved changes" />
                 )}
 
-                <button className="rounded p-0.5 text-zinc-500 opacity-0 hover:bg-white/10 hover:text-white group-hover:opacity-100"
+                <button className="rounded p-0.5 text-zinc-500 md:opacity-0 hover:bg-white/10 hover:text-white group-hover:opacity-100 focus:opacity-100"
+                  aria-label={`Close ${tab.name}`}
+                  disabled={saveStates[tab._id] === "saving"}
 
-                  onClick={(e) => handleCloseTab(e,tab?._id)}>
+                  onClick={(e) => handleCloseTab(e, tab)}>
                   <X size={13} />
                 </button>
 
@@ -125,9 +165,9 @@ function Editor({ activeTab, openTabs, openFile, closeTab, fileSaved }) {
 
       <div className='flex h-10 shrink-0 items-center gap-4 border-b border-white/[0.06] px-4'>
 
-        <div className='flex items-center gap-2 text-zinc-400'>
-          <ActiveIcon size={14} className={`${activeColor}`} />
-          <span className='text-[13px]'>{activeTab?.name}</span>
+        <div className='flex min-w-0 items-center gap-2 text-zinc-400'>
+          <ActiveIcon size={14} className={`shrink-0 ${activeColor}`} />
+          <span className='truncate text-[13px]'>{activeTab.name}</span>
         </div>
 
 
@@ -187,20 +227,25 @@ function Editor({ activeTab, openTabs, openFile, closeTab, fileSaved }) {
           </AnimatePresence>
 
         </motion.button>
-        {status === "failed" && (
-          <span role="alert" className="text-xs text-red-400">
-            Save failed. Your edits are still here. Try again.
-          </span>
-        )}
-
       </div>
+
+      {status === "failed" && (
+        <p role="alert" className="px-4 py-1 text-xs text-red-400">
+          Save failed. Your edits are still here. Try again.
+        </p>
+      )}
+      {conflict && (
+        <p role="alert" className="px-4 py-1 text-xs text-amber-400">
+          The saved file changed while you were editing. Your draft is still open.
+        </p>
+      )}
 
       <div className='min-h-0 flex-1'>
         <MonacoEditor
           key={id}
           height="100%"
           theme="vs-dark"
-          language={activeTab?.language || "plaintext"}
+          language={languages.get(extension) || activeTab.language || "plaintext"}
           value={code}
           onChange={(value) => setCode(value || "")}
           options={{

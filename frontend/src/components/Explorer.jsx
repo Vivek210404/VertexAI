@@ -1,12 +1,26 @@
-import React from 'react'
 import { motion } from "motion/react"
+import { useState } from "react"
+import { useSelector } from "react-redux"
+import { createRootFolder } from "../features/file"
 import { FolderTree, RefreshCcw } from 'lucide-react'
 import Folder from './Folder'
 function Explorer(
     {
-        projectId, tree, reloadTree,openFile
+        projectId, tree, reloadTree, openFile, loadError, treeLoaded
     }
 ) {
+    const project = useSelector(state => state.project.currentProject)
+    const [creatingRoot, setCreatingRoot] = useState(false)
+    const [rootError, setRootError] = useState(false)
+    const recoverRoot = async () => {
+        if (creatingRoot || project?._id !== projectId) return
+        setCreatingRoot(true)
+        setRootError(false)
+        const root = await createRootFolder({ projectId, projectName: project.name })
+        if (root) await reloadTree()
+        else setRootError(true)
+        setCreatingRoot(false)
+    }
     return (
         <motion.div
             initial={{ opacity: 0, x: -16, width: 0 }}
@@ -45,19 +59,30 @@ function Explorer(
         '
                 style={{ scrollbarWidth: "thin", scrollbarColor: "rgba(255,255,255,0.1) transparent" }}
             >
-                {tree.length == 0 ? (
+                {loadError && (
+                    <p role="alert" className="p-2 text-xs text-red-400">
+                        Couldn't load files. Use Refresh to try again.
+                    </p>
+                )}
+                {!loadError && tree.length === 0 ? (
                     <div className='flex flex-col items-center gap-2 px-3 py-10 text-center'>
                         <FolderTree size={22} className="text-zinc-700" />
-                        <span className="text-[12px] text-zinc-600">Empty WorkSpace</span>
+                        <span className="text-xs text-zinc-400">{treeLoaded ? "Empty workspace" : "Loading files..."}</span>
+                        {treeLoaded && project?._id === projectId && (
+                            <button disabled={creatingRoot} onClick={recoverRoot} className="text-xs text-sky-400 hover:underline">
+                                {creatingRoot ? "Creating..." : "Create root folder"}
+                            </button>
+                        )}
+                        {rootError && <span role="alert" className="text-xs text-red-400">Couldn't create folder. Try again.</span>}
 
                     </div>
                 ) : (
 
                     tree.map((node) => (
                         <Folder
+                            key={node._id}
                             projectId={projectId}
                             node={node}
-                            tree={tree}
                             reloadTree={reloadTree}
                             openFile={openFile}
                         />

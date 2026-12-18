@@ -1,0 +1,7 @@
+{
+  "rewrites": [
+    { "source": "/__/auth/:path*", "destination": "https://ai-ide-cf32c.firebaseapp.com/__/auth/:path*" },
+    { "source": "/project/:id", "destination": "/index.html" },
+    { "source": "/plan", "destination": "/index.html" }
+  ]
+}

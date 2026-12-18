@@ -23,6 +23,16 @@ The application is built on a microservices architecture, split into a React/Vit
 
 ---
 
+## Deployment checklist
+
+Configure these settings **before rolling out this version**. Deploy the backend and frontend together. Earlier clients use a different logout method and terminal protocol.
+
+1. Set the same random `INTERNAL_SERVICE_TOKEN` on the gateway and all six backend services. Generate a value once with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` and store it in your hosting provider's secret settings. Keep it out of Git and every `VITE_*` variable. Only direct loopback development requests may omit the token. Keep service URLs private or use HTTPS.
+2. Set `NODE_ENV=production` on deployed services. Set `FRONTEND_URL=https://vertex-ai-ide.vercel.app` on the gateway and terminal. Point `REDIS_URL` on the gateway, auth and terminal services at the same Redis 7 instance. Use `/health` on the internal services for health checks and `/` on the gateway.
+3. Set `PROJECT_SERVICE` on **both the file service and gateway**. Set `FILE_SERVICE_URL` on AI and terminal, and `AUTH_SERVICE` on AI and payment. Use each service's origin without a route suffix. Confirm MongoDB connectivity before deploying. The file service creates unique indexes on live sibling names and project roots. Check for legacy duplicates before rollout and resolve them with a backup. No data cleanup is automatic.
+4. Supply the auth service's Firebase Admin credentials through `FIREBASE_SERVICE_ACCOUNT_JSON` or a mounted `serviceAccountKey.json`. For Google sign-in, authorize the frontend hostname in Firebase. The in-tab fallback uses the Vercel rewrite in `frontend/vercel.json`. For browsers that block third-party storage, first authorize `https://vertex-ai-ide.vercel.app/__/auth/handler` as a redirect URI for the Google OAuth client, then set `VITE_FIREBASE_AUTH_DOMAIN=vertex-ai-ide.vercel.app` and rebuild. Keep the existing Firebase domain until that URI is enabled. See [Firebase redirect guidance](https://firebase.google.com/docs/auth/web/redirect-best-practices).
+5. The terminal only launches a host shell for local development on loopback. Remote use needs a dedicated, non-root Linux runner with a working Docker CLI, a local Docker engine and `TERMINAL_SANDBOX_IMAGE` set to a trusted image containing Bash. Each session mounts its project workspace and runs without network access. A standard Render service without a container runner cannot run this terminal. Leave `VITE_TERMINAL_SERVICE_URL` unset to use the editor without the terminal. Do not expose a privileged Docker socket to users.
+
 ## 🚀 Key Features
 
 *   🔐 **Secure Authentication:** Google sign-in via Firebase Auth, backed by server-verified ID tokens.
@@ -42,21 +52,24 @@ The application is built on a microservices architecture, split into a React/Vit
 ```mermaid
 flowchart LR
   Browser[React + Vite client] -->|HTTP, cookie| Gateway[Express API gateway :8000]
-  Browser -->|Socket.IO| Terminal[Terminal service :8004]
+  Browser -->|Socket.IO| Terminal[Terminal service :8005]
 
   Gateway --> Auth[Auth :8001]
   Gateway --> Projects[Project service :8002]
   Gateway --> Files[File service :8003]
-  Gateway --> AI[AI service :8005]
+  Gateway --> AI[AI service :8004]
   Gateway --> Payments[Payment service :8006]
 
   Auth --> Mongo[(MongoDB)]
   Projects --> Mongo
   Files --> Mongo
-  AI --> Mongo
   Payments --> Mongo
   Auth --> Redis[(Redis)]
   Gateway --> Redis
+  AI --> Auth
+  Payments --> Auth
+  Terminal --> Redis
+  Files --> Projects
   AI --> OpenRouter[OpenRouter / DeepSeek]
   Payments --> Razorpay[Razorpay]
   Terminal --> Files
@@ -117,7 +130,7 @@ flowchart LR
 
 ### Prerequisites
 
-* **Node.js:** 20+ (Tested with v22) & **npm:** 10+
+* **Node.js:** 22.12+ & **npm:** 10+
 * **Databases:** MongoDB (local or Atlas) and Redis 7+ (Docker Compose provided).
 * **Firebase:** Project with Google sign-in enabled + Admin service account JSON.
 * **APIs:** OpenRouter API key & Razorpay credentials (if testing payments).
@@ -168,8 +181,8 @@ FRONTEND_URL=http://localhost:5173
 AUTH_SERVICE=http://localhost:8001
 PROJECT_SERVICE=http://localhost:8002
 FILE_SERVICE=http://localhost:8003
-TERMINAL_SERVICE=http://localhost:8004
-AI_SERVICE=http://localhost:8005
+REDIS_URL=redis://127.0.0.1:6379
+AI_SERVICE=http://localhost:8004
 PAYMENT_SERVICE=http://localhost:8006
 
 ```
@@ -198,6 +211,7 @@ REDIS_URL=redis://127.0.0.1:6379
 
 ```dotenv
 PORT=8003
+PROJECT_SERVICE=http://localhost:8002
 MONGODB_URI=mongodb://127.0.0.1:27017/vertexai
 REDIS_URL=redis://127.0.0.1:6379
 
@@ -206,22 +220,20 @@ REDIS_URL=redis://127.0.0.1:6379
 **`backend/services/terminal/.env`**
 
 ```dotenv
-PORT=8004
-FRONTEND_URL=http://localhost:5173
-FILE_SERVICE_URL=http://localhost:8003
+PORT=8005
+REDIS_URL=redis://127.0.0.1:6379
+FRONTEND=http://localhost:5173
+FILE_SERVICE=http://localhost:8003
 # Optional: WORKSPACE_ROOT=C:\\temp\\virtual-code-projects
-# Optional: SHELL=powershell.exe
 
 ```
 
 **`backend/services/ai/.env`**
 
 ```dotenv
-PORT=8005
-MONGODB_URI=mongodb://127.0.0.1:27017/vertexai
-FRONTEND_URL=http://localhost:5173
-AUTH_SERVICE_URL=http://localhost:8001
-FILE_SERVICE_URL=http://localhost:8003
+PORT=8004
+AUTH_SERVICE=http://localhost:8001
+FILE_SERVICE=http://localhost:8003
 OPENROUTER_API_KEY=your_openrouter_key
 
 ```
@@ -234,7 +246,7 @@ MONGODB_URI=mongodb://127.0.0.1:27017/vertexai
 REDIS_URL=redis://127.0.0.1:6379
 RAZORPAY_KEY_ID=your_razorpay_key_id
 RAZORPAY_KEY_SECRET=your_razorpay_key_secret
-AUTH_SERVICE_URL=http://localhost:8001
+AUTH_SERVICE=http://localhost:8001
 
 ```
 
@@ -242,7 +254,7 @@ AUTH_SERVICE_URL=http://localhost:8001
 
 ```dotenv
 VITE_SERVER_URL=http://localhost:8000
-VITE_TERMINAL_URL=http://localhost:8004
+VITE_TERMINAL_SERVICE_URL=http://127.0.0.1:8005
 VITE_FIREBASE_API_KEY=your_firebase_web_api_key
 
 ```
@@ -277,29 +289,36 @@ cd frontend; npm run dev
 | Gateway Path | Service Capability |
 | --- | --- |
 | `POST /api/auth/login` | Verify a Firebase token and create a session |
-| `GET /api/auth/logout` | Clear the server-side session |
-| `GET /api/me` | Read the session user |
+| `POST /api/auth/logout` | Clear the server-side session |
+| `GET /api/me` | Read the current user. Add `?optional=1` to return null while signed out |
 | `/api/project` | Create, list, retrieve, star, and delete projects |
 | `/api/file` | Create roots/files/folders, retrieve files, update files, build trees |
-| `POST /api/ai/chat/stream` | Credit-gated Server-Sent Event AI coding stream |
+| `POST /api/ai/chat` | Credit-gated Server-Sent Event AI coding stream |
 | `/api/payment` | Create and verify Razorpay orders |
-| `/api/terminal` | Gateway proxy for terminal HTTP endpoints |
+| `POST /api/terminal/ticket/:projectId` | Obtain a one-use Socket.IO ticket valid for 30 seconds |
 
 ---
 
 ## 📝 Important Implementation Notes
 
-* **Terminal Security:** The terminal runs a real shell on the host machine. **Do not expose it publicly** without robust auth, container isolation (e.g., Docker per workspace), command policies, and rate limits.
-* **Payments:** This implementation credits the user after checkout verification. A production setup *must* also validate Razorpay webhooks server-side.
-* **Cookies:** The app's session cookie is configured as `Secure` and `SameSite=None`. In local development, you may need to adjust browser cookie rules, run a local HTTPS proxy, or use a dev-only cookie configuration.
+* The terminal syncs saved project files into a separate workspace. Terminal edits stay local to that workspace. If both versions change, resolve the local conflict before syncing.
+* Checkout adds credits once per verified order. Retry pending verification without purchasing again. The signed response stays in memory while the plan page is open. Implement server-side webhook reconciliation before relying on recovery from closed tabs.
+* Production cookies use `Secure` and `SameSite=None`. If cross-site cookies are blocked, serve the frontend and gateway under the same site. Development uses a strict cookie, so use the same hostname for the frontend and gateway.
 
 ---
 
 ## ✅ Verification & Build
 
-Before pushing new changes, always build and lint the frontend:
+Run these checks from the repository root with Node 22.12 or newer. Set `RUN_LOCAL_MONGO_TESTS=1` to include a disposable local database test when `mongod` is on PATH.
+
+```powershell
+node --test backend/gateway/test/*.test.js backend/services/*/test/*.test.js
+```
+
+Build and lint the frontend as well.
 
 ```powershell
 cd frontend
 npm run lint
 npm run build
+```

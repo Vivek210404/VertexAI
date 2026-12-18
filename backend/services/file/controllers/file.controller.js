@@ -1,232 +1,147 @@
+import mongoose from "mongoose"
 import File from "../models/file.model.js"
 import { buildTree } from "../utils/buildTree.js"
 
-export const createRootFolder=async (req,res)=>{
-    try {
-        const {projectId,projectName}=req.body
-        const userId=req.headers["x-user-id"]
-        if(!projectId || !projectName){
-            return res.status(400).json({message:"projectId and name is required!"})
-        }
-       
-        const existingRootFolder=await File.findOne({
-            projectId,
-            parentId:null,
-            isDeleted:false
-        })
+const scope = req => ({
+  owner: req.headers["x-user-id"],
+  projectId: req.project._id,
+  isDeleted: false
+})
 
-        if(existingRootFolder){
-            return res.status(400).json({message:"root folder already exist"})
-        }
-
-        const rootFolder=await File.create({
-            owner:userId,
-            name:projectName,
-            projectId,
-            type:"folder",
-            parentId:null
-        })
-
-        return res.status(201).json(rootFolder)
-
-    } catch (error) {
-         return res.status(500).json({message:`create root folder error ${error}`})
-    }
+function validName(value) {
+  const name = typeof value === "string" ? value.trim() : ""
+  if (!name || name === "." || name === ".." || /[/\\\x00-\x1f]/.test(name)) return null
+  return name
 }
 
-export const createFolder= async (req,res)=>{
-    try {
-        const {projectId,name,parentId}=req.body
-        const userId=req.headers["x-user-id"]
-        if(!projectId || !name || !parentId){
-            return res.status(400).json({message:"projectId,parentId and name are required!"})
-        }
-        const parent = await File.findOne({
-            _id: parentId,
-            owner: userId,
-            projectId,
-            type: "folder",
-            isDeleted: false,
-        })
+const extensionOf = name => name.lastIndexOf(".") > 0 ? name.split(".").pop().toLowerCase() : ""
+const nameConflict = res => res.status(409).json({ message: "Name already in use" })
+const invalidName = res => res.status(400).json({ message: "Invalid file or folder name" })
 
-        if (!parent) {
-            return res.status(400).json({
-                message: "Valid parent folder not found",
-            })
-        }
-        const exist=await File.findOne({
-            name,
-            projectId,
-            parentId,
-            isDeleted:false
-        })
-
-        if(exist){
-            return res.status(400).json({message:"folder already exist"})
-        }
-
-        const folder=await File.create({
-            owner:userId,
-            name,
-            projectId,
-            type:"folder",
-            parentId
-        })
-
-        return res.status(201).json(folder)
-
-    } catch (error) {
-         return res.status(500).json({message:`create folder error ${error}`})
-    }
+export const createRootFolder = async (req, res) => {
+  const filter = { ...scope(req), parentId: null, type: "folder" }
+  // Recover interrupted project creation without replacing an existing root.
+  const root = await File.findOne(filter)
+  if (root) return res.json(root)
+  try {
+    const folder = await File.create({ ...filter, name: req.project.name })
+    return res.status(201).json(folder)
+  } catch (error) {
+    if (error.code !== 11000) throw error
+    const existing = await File.findOne(filter)
+    if (!existing) throw error
+    return res.json(existing)
+  }
 }
 
-export const createFile= async (req,res)=>{
-    try {
-        const {projectId,name,parentId,content="",language="plaintext"}=req.body
-        const userId=req.headers["x-user-id"]
-        if(!projectId || !name || !parentId){
-            return res.status(400).json({message:"projectId,parentId and name are required!"})
-        }
-       
-        const exist=await File.findOne({
-            name,
-            projectId,
-            parentId,
-            isDeleted:false
-        })
+const createChild = type => async (req, res) => {
+  const { parentId, content = "", language = "plaintext" } = req.body
+  const name = validName(req.body.name)
+  if (!name) return invalidName(res)
+  if (!mongoose.isObjectIdOrHexString(parentId)) {
+    return res.status(400).json({ message: "Invalid parent folder" })
+  }
+  if (typeof content !== "string" || typeof language !== "string") {
+    return res.status(400).json({ message: "Content and language must be text" })
+  }
 
-        if(exist){
-            return res.status(400).json({message:"file already exist"})
-        }
-     const extension=name.includes(".")?name.split(".").pop():""
+  const project = scope(req)
+  const parent = await File.exists({ ...project, _id: parentId, type: "folder" })
+  if (!parent) return res.status(404).json({ message: "Parent folder not found" })
+  if (await File.exists({ ...project, parentId, name })) return nameConflict(res)
 
-        const file=await File.create({
-            owner:userId,
-            name,
-            projectId,
-            type:"file",
-            language,
-            content,
-            extension,
-            size:content.length,
-            parentId:parentId || null
-        })
-
-        return res.status(201).json(file)
-
-    } catch (error) {
-         return res.status(500).json({message:`create file error ${error}`})
-    }
+  const node = { ...project, parentId, name, type }
+  if (type === "file") {
+    Object.assign(node, { content, language, extension: extensionOf(name), size: Buffer.byteLength(content) })
+  }
+  const created = await File.create(node)
+  return res.status(201).json(created)
 }
 
+export const createFolder = createChild("folder")
+export const createFile = createChild("file")
 
-export const updateFile=async (req,res)=>{
-    try {
-        const {name,content}=req.body
-        const userId=req.headers["x-user-id"]
-        
-        
-       
-        const file=await File.findOne({
-            _id:req.params.id,
-             owner:userId,
-            isDeleted:false
-        })
-
-        if(!file){
-            return res.status(400).json({message:"file not found"})
-        }
-
-        if(name){
-            file.name=name
-            const extension=name.includes(".")?name.split(".").pop():""
-            file.extension = extension
-        }
-
-        if(content!==undefined){
-            file.content=content,
-            file.size=content.length
-        }
-
-        await file.save()
-
-
-        return res.status(200).json(file)
-
-    } catch (error) {
-         return res.status(500).json({message:`update file error ${error}`})
+export const updateFile = async (req, res) => {
+  const { name, content, expectedUpdatedAt } = req.body ?? {}
+  const file = req.file
+  const changes = {}
+  if (name !== undefined) {
+    const nextName = validName(name)
+    if (!nextName) return invalidName(res)
+    if (nextName !== file.name) {
+      if (await File.exists({ ...scope(req), parentId: file.parentId, name: nextName })) {
+        return nameConflict(res)
+      }
+      changes.name = nextName
+      if (file.type === "file") {
+        changes.extension = extensionOf(nextName)
+        if (changes.extension !== file.extension) changes.language = changes.extension || "plaintext"
+      }
     }
+  }
+
+  if (content !== undefined) {
+    if (typeof content !== "string" || (file.type !== "file" && content !== "")) {
+      return res.status(400).json({ message: "Only files can store text content" })
+    }
+    if (file.type === "file") {
+      changes.content = content
+      changes.size = Buffer.byteLength(content)
+    }
+  }
+  if (name === undefined && content === undefined) {
+    return res.status(400).json({ message: "A name or content is required" })
+  }
+  if (!Object.keys(changes).length) return res.json(file)
+
+  // A rename never writes the old content. A save never writes a stale name.
+  const filter = { ...scope(req), _id: file._id }
+  if (expectedUpdatedAt !== undefined) {
+    if (typeof expectedUpdatedAt !== "string" || !Number.isFinite(Date.parse(expectedUpdatedAt))) {
+      return res.status(400).json({ message: "Invalid file version" })
+    }
+    filter.updatedAt = new Date(expectedUpdatedAt)
+  }
+  const saved = await File.findOneAndUpdate(
+    filter, { $set: changes }, { returnDocument: "after", runValidators: true }
+  )
+  if (!saved) return res.status(409).json({ message: "File changed or was deleted. Refresh and retry." })
+  return res.json(saved)
 }
 
-export const deleteFile=async (req,res)=>{
-    try {
+export const deleteFile = async (req, res) => {
+  const file = req.file
+  if (!file.parentId) return res.status(400).json({ message: "Cannot delete the project root" })
 
-        const userId=req.headers["x-user-id"]
-        
-        const file = await File.findOneAndUpdate(
-        {
-            _id: req.params.id,
-            owner: userId,
-            isDeleted: false,
-        },
-        { isDeleted: true },
-        { new: true }
-        )
-
-        if (!file) {
-        return res.status(404).json({ message: "file not found" })
-        }
-
-       
-        return res.status(200).json(file)
-
-    } catch (error) {
-         return res.status(500).json({message:`delete file error ${error}`})
+  const project = scope(req)
+  const ids = [file._id]
+  if (file.type === "folder") {
+    // Read only links, not file contents. Traverse descendants without recursion.
+    const links = await File.find(project, "_id parentId")
+    const children = new Map()
+    for (const node of links) {
+      const parent = String(node.parentId)
+      if (!children.has(parent)) children.set(parent, [])
+      children.get(parent).push(node._id)
     }
+    const seen = new Set()
+    for (const id of ids) {
+      const key = String(id)
+      if (seen.has(key)) continue
+      seen.add(key)
+      for (const child of children.get(key) ?? []) ids.push(child)
+    }
+  }
+
+  const result = await File.updateMany({ ...project, _id: { $in: ids } }, { $set: { isDeleted: true } })
+  if (!result.matchedCount) return res.status(404).json({ message: "File not found" })
+  file.isDeleted = true
+  return res.json(file)
 }
 
-export const getFile=async (req,res) => {
-    try {
-        const userId=req.headers["x-user-id"]      
-       
-        const file=await File.findOne({
-            _id:req.params.id,
-             owner:userId,
-            isDeleted:false
-        })
+export const getFile = (req, res) => res.json(req.file)
 
-        if(!file){
-            return res.status(400).json({message:"file not found"})
-        }
-
-        return res.status(200).json(file)
-
-    } catch (error) {
-         return res.status(500).json({message:`get file error ${error}`})
-    }
-}
-
-
-export const getTree=async (req,res) => {
-    try {
-        const userId=req.headers["x-user-id"]      
-         const {projectId}=req.params
-        const files=await File.find({
-            projectId,
-            owner:userId,
-            isDeleted:false
-        }).sort({
-            name:1,
-            type:-1
-        })
-
-
-      const tree= buildTree(files)
-     
-
-        return res.status(200).json(tree)
-
-    } catch (error) {
-         return res.status(500).json({message:`get tree error ${error}`})
-    }
+export const getTree = async (req, res) => {
+  const files = await File.find(scope(req)).sort({ name: 1, type: -1 })
+  return res.json(buildTree(files))
 }

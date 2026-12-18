@@ -1,16 +1,18 @@
-import React, { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import api from '../utils/axios'
 import { Terminal as XTerminal } from "@xterm/xterm"
 import { FitAddon } from '@xterm/addon-fit';
 import "@xterm/xterm/css/xterm.css"
 import { io } from "socket.io-client"
 import {Eraser} from "lucide-react"
-function Terminal({ projectId, userId, tree }) {
+function Terminal({ projectId, tree }) {
   const containerRef = useRef()
   const terminalRef = useRef()
   const socketRef = useRef()
   const [connected, setConnected] = useState(false)
   useEffect(() => {
-    if (!projectId || !userId) return;
+    if (!projectId) return
+    const container = containerRef.current
 
     const terminal = new XTerminal({
       cursorBlink: true,
@@ -30,7 +32,7 @@ function Terminal({ projectId, userId, tree }) {
 
     const fitAddon = new FitAddon()
     terminal.loadAddon(fitAddon)
-    terminal.open(containerRef.current)
+    terminal.open(container)
     terminalRef.current = terminal
     const fitTerminal = () => {
       try {
@@ -41,23 +43,32 @@ function Terminal({ projectId, userId, tree }) {
     }
     fitTerminal()
 
-    const terminal_url = import.meta.env.VITE_TERMINAL_SERVICE_URL
+    const terminal_url = import.meta.env.VITE_TERMINAL_SERVICE_URL || import.meta.env.VITE_TERMINAL_URL
 
     if (!terminal_url) {
-      terminal.write("\r\n\x1b[31mVITE_TERMINAL_URL missing\x1b[0m\r\n")
-      return () => terminal.dispose()
+      terminal.write("\r\nTerminal URL is not configured.\r\n")
+      return () => {
+        terminalRef.current = null
+        terminal.dispose()
+      }
     }
 
     const socket = io(terminal_url, {
       transports: ["websocket"],
-      withCredentials: true
+      auth: async callback => {
+        try {
+          const { data } = await api.post(`/api/terminal/ticket/${projectId}`)
+          if (terminalRef.current === terminal) callback({ ticket: data.ticket })
+        } catch {
+          if (terminalRef.current === terminal) callback({})
+        }
+      }
     })
     socketRef.current = socket
 
     socket.on("connect", () => {
-      setConnected(true)
       fitTerminal()
-      socket.emit("terminal:init", { projectId, userId, rows: terminal.rows, cols: terminal.cols })
+      socket.emit("terminal:init", { rows: terminal.rows, cols: terminal.cols })
 
     })
 
@@ -66,13 +77,11 @@ function Terminal({ projectId, userId, tree }) {
     })
 
     socket.on("terminal:ready", () => {
+      setConnected(true)
       fitTerminal()
       socket.emit("terminal:resize", { rows: terminal.rows, cols: terminal.cols })
-      socket.emit("terminal:sync")
-      terminal.focus()
     })
 
-    socket.on("terminal:sync-needed", () => socket.emit("terminal:sync"))
 
     const input = terminal.onData((data) => {
       if (!socket.connected) return;
@@ -88,13 +97,13 @@ function Terminal({ projectId, userId, tree }) {
     window.addEventListener("resize", resizeTerminal)
 
     const resizeObserver = new ResizeObserver(resizeTerminal)
-    resizeObserver.observe(containerRef.current)
+    resizeObserver.observe(container)
 
     const focusTerminal = () => {
       terminal.focus()
     }
 
-    containerRef.current.addEventListener("click", focusTerminal)
+    container.addEventListener("click", focusTerminal)
 
 
     socket.on("connect_error", (error) => {
@@ -111,15 +120,17 @@ function Terminal({ projectId, userId, tree }) {
     return () => {
       window?.removeEventListener("resize", resizeTerminal)
       resizeObserver.disconnect()
-      containerRef?.current?.removeEventListener("click", focusTerminal)
+      container.removeEventListener("click", focusTerminal)
       input.dispose()
+      socket.removeAllListeners()
       socket.disconnect()
       socketRef.current = null
+      terminalRef.current = null
       terminal.dispose()
     }
 
 
-  }, [projectId, userId])
+  }, [projectId])
 
   useEffect(() => {
     const timer = setTimeout(() => {

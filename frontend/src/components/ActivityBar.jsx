@@ -1,5 +1,4 @@
 import { Bot, Files, SquareTerminal } from 'lucide-react'
-import React from 'react'
 import { useState } from 'react'
 import { AnimatePresence, motion } from "motion/react"
 function ActivityIcon({ icon: Icon, label, active, onClick }) {
@@ -10,6 +9,8 @@ function ActivityIcon({ icon: Icon, label, active, onClick }) {
             onMouseLeave={() => setHovered(false)}
         >
             <motion.button
+                aria-label={label}
+                aria-pressed={active}
                 whileHover={{ scale: 1.08 }}
                 whileTap={{ scale: 0.94 }}
                 onClick={onClick}

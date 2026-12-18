@@ -1,91 +1,40 @@
 import axios from "axios"
-import dotenv from "dotenv"
-dotenv.config()
-const File_url=process.env.FILE_SERVICE_URL
-export const createFolder=async ({projectId,parentId,name,userId}) => {
-    try {
-        const {data}=await axios.post(`${File_url}/create-folder`,
-            {projectId,parentId,name},
-            {headers:{
-                "x-user-id":String(userId)
-            }}
-        )
+import "dotenv/config"
+import { internalHeaders } from "../../../shared/internal.js"
 
-        return data
+async function request(userId, method, path, data, params) {
+    try {
+        const response = await axios.request({
+            method, data, params,
+            baseURL: process.env.FILE_SERVICE,
+            url: path,
+            headers: { ...internalHeaders(), "x-user-id": userId },
+            timeout: 30000,
+            maxRedirects: 0
+        })
+        return response.data
     } catch (error) {
-        throw new Error(error)
+        // Only expose actionable file errors to the model, never request headers.
+        const status = error.response?.status
+        const message = status >= 400 && status < 500 ? error.response?.data?.message : null
+        throw new Error(message || "File service unavailable", { cause: error })
     }
 }
 
-export const createFile=async ({projectId,name,parentId,content="",language="plaintext",userId}) => {
-    try {
-        const {data}=await axios.post(`${File_url}/create-file`,
-            {projectId,name,parentId,content,language},
-            {headers:{
-                "x-user-id":String(userId)
-            }}
-        )
+export const createFolder = ({ projectId, parentId, name, userId }) =>
+    request(userId, "post", "/create-folder", { projectId, parentId, name })
 
-        return data
-    } catch (error) {
-        throw new Error(error)
-    }
-}
+export const createFile = ({ projectId, name, parentId, content, language, userId }) =>
+    request(userId, "post", "/create-file", { projectId, name, parentId, content, language })
 
+export const getTree = ({ userId, projectId }) =>
+    request(userId, "get", `/tree/${projectId}`)
 
-export const updateFile=async ({name,content="",userId,id}) => {
-    try {
-        const {data}=await axios.post(`${File_url}/update/${id}`,
-            {name,content},
-            {headers:{
-                "x-user-id":String(userId)
-            }}
-        )
+export const updateFile = ({ name, content, userId, id, projectId, expectedUpdatedAt }) =>
+    request(userId, "post", `/update/${id}`, { name, content, expectedUpdatedAt }, { projectId, type: "file" })
 
-        return data
-    } catch (error) {
-        throw new Error(error)
-    }
-}
+export const deleteFile = ({ userId, id, projectId }) =>
+    request(userId, "delete", `/${id}`, undefined, { projectId, type: "file" })
 
-export const deleteFile=async ({userId,id}) => {
-    try {
-        const {data}=await axios.delete(`${File_url}/${id}`,
-            {headers:{
-                "x-user-id":String(userId)
-            }}
-        )
-
-        return data
-    } catch (error) {
-        throw new Error(error)
-    }
-}
-
-export const getTree=async ({userId,projectId}) => {
-    try {
-        const {data}=await axios.get(`${File_url}/tree/${projectId}`,
-            {headers:{
-                "x-user-id":String(userId)
-            }}
-        )
-
-        return data
-    } catch (error) {
-        throw new Error(error)
-    }
-}
-
-export const getFile=async ({userId,id}) => {
-    try {
-        const {data}=await axios.get(`${File_url}/${id}`,
-            {headers:{
-                "x-user-id":String(userId)
-            }}
-        )
-
-        return data
-    } catch (error) {
-        throw new Error(error)
-    }
-}
+export const getFile = ({ userId, id, projectId }) =>
+    request(userId, "get", `/${id}`, undefined, { projectId, type: "file" })

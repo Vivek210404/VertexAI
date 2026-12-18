@@ -1,210 +1,128 @@
+import { randomUUID } from "node:crypto"
 import { AIMessage, HumanMessage } from "@langchain/core/messages"
 import { graph } from "../graph/graph.js"
-import { deductCredits } from "../utils/deductCredits.js"
+import { deductCredits, refundCredits } from "../utils/deductCredits.js"
+import { getTree } from "../utils/fetchFileAPIs.js"
 
 const buildHistory = (history) => {
-    if (!Array.isArray(history)) {
-        return []
-    }
-    const recents = history.slice(-6)
-    return recents.filter((recent) => recent?.content && (recent.role == "user" || recent.role == "assistant"))
-        .map((msg) => {
-            if (msg.role == "user") {
-                return new HumanMessage(msg.content)
-            }
-            return new AIMessage(msg.content)
-        })
-
+    if (!Array.isArray(history)) return []
+    return history
+        .filter(item => typeof item?.content === "string" && item.content.trim() &&
+            (item.role === "user" || item.role === "assistant"))
+        .slice(-6)
+        .map(item => item.role === "user" ? new HumanMessage(item.content) : new AIMessage(item.content))
 }
 
-const sendEvent = (res, type, data) => {
-    if (res.writableEnded || res.destroyed) {
-        return false
-    }
-
-    try {
-        res.write(`event:${type}\n`)
-        res.write(`data:${JSON.stringify(data || {})}\n\n`)
-        return true
-    } catch (error) {
-        console.error(`SSE error: ${error}`)
-        return false
-    }
+function sendEvent(res, type, data) {
+    if (res.writableEnded || res.destroyed) return
+    res.write(`event:${type}\ndata:${JSON.stringify(data)}\n\n`)
 }
 
-
+function messageText(content) {
+    if (typeof content === "string") return content
+    if (!Array.isArray(content)) return ""
+    return content.filter(item => item?.type === "text").map(item => item.text).join("")
+}
 
 export const chat = async (req, res) => {
-
-
-    let disconnected = false
-    try {
-        const { projectId, message, history = [] } = req.body
-        const userId = req.headers["x-user-id"]
-        if (!projectId) {
-            return res.status(400).json({
-                message: "project is id not found"
-            })
-        }
-
-        if (!message) {
-            return res.status(400).json({
-                message: "message not found"
-            })
-        }
-
-
-
-        res.setHeader(
-            "Content-Type",
-            "text/event-stream; charset=utf-8"
-        );
-
-        res.setHeader(
-            "Cache-Control",
-            "no-cache, no-transform"
-        );
-
-        res.setHeader(
-            "Connection",
-            "keep-alive"
-        );
-
-        res.setHeader(
-            "X-Accel-Buffering",
-            "no"
-        );
-
-        res.flushHeaders?.()
-
-
-        res.once("close", () => {
-            disconnected = true
-            console.log("AI CLIENT DISCONNECTED")
-        })
-
-        sendEvent(res, "start", {
-            success: true,
-            message: "AI Started"
-        })
-
-
-
-        const graphData = graph({ projectId, userId })
-        const messages = buildHistory(history)
-        messages.push(
-            new HumanMessage(message.trim())
-        )
-
-        const stream = await graphData.stream(
-            {
-                messages
-            },
-            {
-                streamMode: "updates",
-                recursionLimit: 40
-            }
-        )
-
-        await deductCredits({userId,amount:10})
-
-
-        let finalMessage = ""
-
-        for await (const chunk of stream) {
-
-            if (disconnected || res.writableEnded) break;
-
-            if (chunk?.agent) {
-                const agentMessages = chunk.agent?.messages
-                const last = agentMessages[agentMessages.length - 1]
-                if (!last) {
-                    continue;
-                }
-
-                if (Array.isArray(last.tool_calls) && last.tool_calls?.length) {
-                    for (const call of last.tool_calls) {
-                        sendEvent(res, "tool_start", {
-                            tool: call.name,
-                            args: call.args || {}
-                        })
-                    }
-                    continue;
-                }
-
-                let content = ""
-                if (typeof last.content == "string") {
-                    content = last.content
-                } else if (Array.isArray(last.content)) {
-                    content = last.content
-                        .filter((item) => item.type == "text")
-                        .map((item) => item.text).join("")
-                }
-
-                if (content) {
-                    finalMessage = content
-                    sendEvent(res, "message", { content })
-                }
-
-            }
-
-            if (chunk.tools) {
-                const toolMessages = chunk.tools?.messages || []
-                for (const toolMessage of toolMessages) {
-                    let result = toolMessage.content
-                    try {
-                        result = typeof result == "string" ? JSON.parse(result) : result
-                    } catch (error) {
-                        continue;
-                    }
-                    if (result?.operation) {
-                        sendEvent(res, result.operation, result)
-                    }
-
-
-                }
-            }
-        }
-
-        if (!disconnected &&
-            !res.writableEnded
-        ) {
-            sendEvent(res, "done", {
-                success: true,
-                message: finalMessage || "done"
-            })
-            res.end()
-        }
-
-
-
-    } catch (error) {
-        console.log("AI STRAM ERROR:", error)
-        if (disconnected) {
-            return;
-        }
-        if (res.headersSent) {
-            sendEvent(res, "error", {
-                success: false,
-                message:
-                    error?.message ||
-                    "AI request failed.",
-            })
-
-            if (!res.writableEnded) {
-                res.end()
-            }
-            return;
-        }
-
-        return res.status(500).json({
-            success: false,
-            message:
-                error?.message ||
-                "AI request failed.",
-        });
-
-
+    const { projectId, message, history } = req.body ?? {}
+    const userId = req.headers["x-user-id"]
+    if (!userId) return res.status(401).json({ message: "Sign in to use AI." })
+    if (typeof projectId !== "string" || !/^[a-f\d]{24}$/i.test(projectId) ||
+        typeof message !== "string" || !message.trim()) {
+        return res.status(400).json({ message: "A project and message are required." })
     }
 
+    const cancel = new AbortController()
+    res.once("close", () => cancel.abort())
+    const charge = { userId, requestId: randomUUID() }
+    let chargeAttempted = false
+    let producedOutput = false
+    let finalMessage = ""
+    try {
+        // The tree endpoint is scoped to this user. Never charge for a missing project.
+        const tree = await getTree({ userId, projectId })
+        if (!Array.isArray(tree) || !tree.length) {
+            return res.status(404).json({ message: "Project not found." })
+        }
+        if (cancel.signal.aborted) return
+
+        const messages = [...buildHistory(history), new HumanMessage(message.trim())]
+        const agent = graph({ projectId, userId })
+        chargeAttempted = true
+        const user = await deductCredits(charge)
+        cancel.signal.throwIfAborted()
+
+        res.setHeader("Content-Type", "text/event-stream; charset=utf-8")
+        res.setHeader("Cache-Control", "no-cache, no-transform")
+        res.setHeader("X-Accel-Buffering", "no")
+        res.flushHeaders()
+        sendEvent(res, "start", { success: true, message: "AI Started" })
+        sendEvent(res, "credits", { user })
+
+        const stream = await agent.stream({ messages }, {
+            streamMode: "updates",
+            recursionLimit: 40,
+            signal: cancel.signal
+        })
+
+        for await (const chunk of stream) {
+            cancel.signal.throwIfAborted()
+            const last = chunk.agent?.messages?.at(-1)
+            if (last?.tool_calls?.length) {
+                for (const call of last.tool_calls) {
+                    sendEvent(res, "tool_start", { tool: call.name })
+                }
+            } else if (last) {
+                finalMessage = messageText(last.content)
+                if (finalMessage.trim()) {
+                    sendEvent(res, "message", { content: finalMessage })
+                    producedOutput = true
+                }
+            }
+
+            for (const toolMessage of chunk.tools?.messages ?? []) {
+                // ToolNode passes errors back to the model so it can retry.
+                if (toolMessage.status === "error") continue
+                const value = toolMessage.content
+                const result = typeof value === "string" ? JSON.parse(value) : value
+                if (result?.success && result.operation) {
+                    producedOutput = true
+                    sendEvent(res, result.operation, result)
+                }
+            }
+        }
+
+        if (!producedOutput) throw new Error("Empty AI response")
+        if (!cancel.signal.aborted) {
+            sendEvent(res, "done", { success: true, message: finalMessage || "done" })
+            res.end()
+        }
+    } catch (error) {
+        const status = error.response?.status ?? error.cause?.response?.status
+        if (!chargeAttempted && status === 404) {
+            return res.status(404).json({ message: "Project not found." })
+        }
+        if (!res.headersSent && chargeAttempted && status === 402) {
+            return res.status(402).json({ message: "You need 10 credits to use AI." })
+        }
+
+        // A timed-out debit may already have committed. Refund by request ID
+        // so an unknown or repeated refund can never mint extra credits.
+        let failure = "AI request failed. Please try again."
+        if (chargeAttempted && !producedOutput) {
+            try {
+                const user = await refundCredits(charge)
+                if (res.headersSent && !cancel.signal.aborted) sendEvent(res, "credits", { user })
+            } catch {
+                console.error("Could not confirm credit refund", charge.requestId)
+                failure = "AI request failed. Check your credit balance before trying again."
+            }
+        }
+
+        if (cancel.signal.aborted || res.writableEnded) return
+        if (!res.headersSent) return res.status(503).json({ success: false, message: failure })
+        sendEvent(res, "error", { success: false, message: failure })
+        res.end()
+    }
 }

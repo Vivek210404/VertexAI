@@ -1,35 +1,48 @@
-import React from 'react'
-import { BrowserRouter, Route, Routes } from 'react-router-dom'
-import Dashboard from './pages/Dashboard'
-import { useEffect } from 'react'
-import { useDispatch } from 'react-redux'
-import { getMe } from './features/me'
-import { setUserdata } from './redux/userSlice'
-import ProjectPage from './pages/ProjectPage'
-import Plan from './pages/Plan'
+import { useEffect, useState } from "react"
+import { BrowserRouter, Navigate, Route, Routes, useParams } from "react-router-dom"
+import { useDispatch, useSelector } from "react-redux"
+import { restoreSession, signInMessage } from "./features/login"
+import { setUserdata } from "./redux/userSlice"
+import Dashboard from "./pages/Dashboard"
+import ProjectPage from "./pages/ProjectPage"
+import Plan from "./pages/Plan"
 
-const App = () => {
-  const dispatch=useDispatch()
-  useEffect(()=>{
-    const getUser=async () => {
-      try {
-        const data=await getMe()
-        console.log(data)
-        dispatch(setUserdata(data))
-      } catch (error) {
-        console.log(error)
-      }
-    }
-    getUser()
-  },[])
+function Workspace() {
+  const { id } = useParams()
+  return <ProjectPage key={id} />
+}
+
+function App() {
+  const dispatch = useDispatch()
+  const userId = useSelector(state => state.user.userData?._id)
+  const [checking, setChecking] = useState(true)
+  const [error, setError] = useState("")
+
+  useEffect(() => {
+    let active = true
+    restoreSession()
+      .then(user => { if (active) dispatch(setUserdata(user)) })
+      .catch(error => { if (active) setError(signInMessage(error)) })
+      .finally(() => { if (active) setChecking(false) })
+    return () => { active = false }
+  }, [dispatch])
+
+  if (checking) return (
+    <div role="status" className="grid h-screen place-items-center bg-[#07070c] text-sm text-slate-300">
+      Checking your session…
+    </div>
+  )
 
   return (
     <BrowserRouter>
-      <Routes>
-        <Route path='/' element={<Dashboard/>}/>
-        <Route path='/project/:id' element={<ProjectPage/>}/>
-        <Route path='/plan' element={<Plan/>} />
-      </Routes>
+      {userId ? (
+        <Routes>
+          <Route path="/" element={<Dashboard key={userId} />} />
+          <Route path="/project/:id" element={<Workspace />} />
+          <Route path="/plan" element={<Plan key={userId} />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      ) : <Dashboard initialError={error} />}
     </BrowserRouter>
   )
 }

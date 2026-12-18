@@ -1,75 +1,31 @@
-import  api  from "../utils/axios"
+import api from "../utils/axios"
 
-export const createRootFolder=async ({projectId,projectName}) => {
+// Keep the existing nullable result contract without logging tokens or file contents.
+async function fileData(request, onConflict) {
     try {
-        const {data}=await api.post("/api/file/create-root-folder",{projectId,projectName})
+        const { data } = await request
         return data
     } catch (error) {
-        console.log(error)
+        if (error.response?.status === 409) onConflict?.()
         return null
     }
 }
 
-export const createFolder=async ({projectId,name,parentId}) => {
-    try {
-        const {data}=await api.post("/api/file/create-folder",{projectId,name,parentId})
-        return data
-    } catch (error) {
-        console.log(error)
-        return null
-    }
-}
+export const createRootFolder = ({ projectId, projectName }) =>
+    fileData(api.post("/api/file/create-root-folder", { projectId, projectName }))
 
-export const createFile=async ({projectId,name,parentId,content="",language="plaintext"}) => {
-    try {
-        const {data}=await api.post(`/api/file/create-file`,{projectId,name,parentId,content,language})
-        return data
-    } catch (error) {
-        console.log(error)
-        return null
-    }
-}
+export const createFolder = ({ projectId, name, parentId }) =>
+    fileData(api.post("/api/file/create-folder", { projectId, name, parentId }))
 
-export const updateFile=async ({name,content="",id}) => {
-    try {
-        const {data}=await api.post(`/api/file/update/${id}`,{name,content})
-        return data
-    } catch (error) {
-        console.log(error)
-        return null
-    }
-}
+export const createFile = ({ projectId, name, parentId, content = "", language = "plaintext" }) =>
+    fileData(api.post("/api/file/create-file", { projectId, name, parentId, content, language }))
 
+// Omit content on rename. An explicit empty string still clears the file.
+export const updateFile = ({ id, name, content, expectedUpdatedAt }, onConflict) =>
+    fileData(api.post(`/api/file/update/${id}`, { name, content, expectedUpdatedAt }), onConflict)
 
+export const deleteFile = id => fileData(api.delete(`/api/file/${id}`))
 
+export const getFile = id => fileData(api.get(`/api/file/${id}`))
 
-export const deleteFile=async (id) => {
-    try {
-        const {data}=await api.delete(`/api/file/${id}`)
-        return data
-    } catch (error) {
-        console.log(error)
-        return null
-    }
-}
-
-export const getFile=async (id) => {
-    try {
-        const {data}=await api.get(`/api/file/${id}`)
-        return data
-    } catch (error) {
-        console.log(error)
-        return null
-    }
-}
-
-export const getTree=async (projectId) => {
-    try {
-        const {data}=await api.get(`/api/file/tree/${projectId}`)
-        console.log(data)
-        return data
-    } catch (error) {
-        console.log(error)
-        return null
-    }
-}
+export const getTree = projectId => fileData(api.get(`/api/file/tree/${projectId}`))

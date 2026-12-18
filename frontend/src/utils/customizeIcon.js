@@ -16,7 +16,7 @@ const KnowsName={
     ".env": { icon: KeyRound, color: "text-lime-400" },
 }
 
-if(KnowsName[lower])return KnowsName[lower];
+if(Object.hasOwn(KnowsName, lower))return KnowsName[lower];
 
 const map={
   js: { icon: IoLogoJavascript, color: "text-yellow-400" },
@@ -37,7 +37,7 @@ const map={
 
 }
 
-return map[ext] || { icon: FileText, color: "text-zinc-400" }
+return Object.hasOwn(map, ext) ? map[ext] : { icon: FileText, color: "text-zinc-400" }
 
 
 
@@ -68,6 +68,6 @@ const key = name.toLowerCase();
     build: "text-zinc-500",
   };
 
-  return map[key] || "text-sky-400";
+  return Object.hasOwn(map, key) ? map[key] : "text-sky-400";
 
 }

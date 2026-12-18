@@ -1,9 +1,9 @@
-import { ArrowLeft, Check, Crown, Currency, Sparkles, Zap } from 'lucide-react';
-import React, { useState } from 'react'
+import { ArrowLeft, Check, Crown, Sparkles, Zap } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom';
 import { motion } from "motion/react"
 import { createPayment, verifyPayment } from '../features/payment';
-import { useDispatch, useSelector } from 'react-redux';
+import { useDispatch, useSelector, useStore } from 'react-redux';
 import { setUserdata } from '../redux/userSlice';
 const plans = [
     {
@@ -11,7 +11,7 @@ const plans = [
         name: "Free",
         description: "For trying out the VertexAI IDE.",
         price: "₹0",
-        period: "/month",
+        period: "at signup",
         credits: "100 AI credits",
         icon: Zap,
         features: [
@@ -19,48 +19,39 @@ const plans = [
             "AI code generation",
             "Project editor",
             "HTML / CSS / JS preview",
-            "React preview",
             "Basic project management",
         ],
-        button: "Current Plan",
-        current: true,
     },
     {
         key: "pro",
         name: "Pro",
         description: "For developers who build regularly.",
         price: "₹299",
-        period: "/month",
+        period: "one time",
         credits: "500 AI credits",
         icon: Sparkles,
         popular: true,
         features: [
             "500 AI credits",
-            "Everything in Free",
-            "Priority AI generation",
-            "Larger projects",
-            "Unlimited projects",
-            "Advanced AI coding",
-            "Priority support",
+            "50 AI requests at 10 credits each",
+            "Project editor and preview",
+            "Credits added to your current balance",
         ],
         button: "Upgrade to Pro",
     },
     {
         key: "team",
         name: "Team",
-        description: "For teams building products together.",
+        description: "For larger projects and frequent AI use.",
         price: "₹799",
-        period: "/month",
+        period: "one time",
         credits: "2,000 AI credits",
         icon: Crown,
         features: [
             "2,000 AI credits",
-            "Everything in Pro",
-            "Team collaboration",
-            "Shared projects",
-            "Higher AI limits",
-            "Priority processing",
-            "Team support",
+            "200 AI requests at 10 credits each",
+            "Project editor and preview",
+            "Credits added to your current balance",
         ],
         button: "Upgrade to Team",
     },
@@ -70,43 +61,48 @@ const plans = [
 function Plan() {
     const navigate = useNavigate()
     const dispatch = useDispatch()
+    const store = useStore()
     const { userData } = useSelector((state) => state.user)
     const [payingFor, setPayingFor] = useState(null)
+    const [notice, setNotice] = useState(null)
+    const inProgress = useRef(null)
+    const receipt = useRef(null)
     const currentPlan = userData?.plan || "free"
+    const userId = userData?._id
+
+    useEffect(() => () => inProgress.current?.abort(), [])
 
     const handlePayment = async (plan) => {
+        if (!userId || inProgress.current || !plan) return
+        const controller = new AbortController()
+        inProgress.current = controller
+        setPayingFor(plan)
+        setNotice(null)
         try {
-            if (plan.key === "free" || plan.key === currentPlan || payingFor) return;
-            setPayingFor(plan.key)
-            const data = await createPayment(plan.key)
-            if (!data?.order) throw new Error("Could not create payment order")
-            const options = {
-                key: data.key_id,
-                amount: data.order.amount,
-                currency: data.order.currency || "INR",
-                name: "Vertex AI",
-                description: `Plan ${plan.name}`,
-                order_id: data.order.id,
-                handler: async (response) => {
-                    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = response
-                    const data = await verifyPayment({ razorpay_order_id, razorpay_payment_id, razorpay_signature })
-                    if (!data?.user) throw new Error("Payment was not verified")
-                    dispatch(setUserdata(data.user))
-                    setPayingFor(null)
-                },
-                modal: {
-                    ondismiss: () => setPayingFor(null)
-                },
-                theme: {
-                    color:
-                        "#4f46e5",
-                },
-
-            }
-            const razorpay = new window.Razorpay(options)
-            razorpay.open()
+            // Keep the signed checkout response in memory only until verified.
+            receipt.current ??= await createPayment(plan, userId, controller.signal)
+            if (!receipt.current || store.getState().user.userData?._id !== userId) return
+            const user = await verifyPayment(receipt.current)
+            if (user?._id !== userId) throw new Error("Payment account mismatch")
+            if (store.getState().user.userData?._id !== userId) return
+            receipt.current = null
+            dispatch(setUserdata(user))
+            setNotice({ text: `Payment verified. Your balance is ${user.credits} AI credits.` })
         } catch (error) {
-            console.log(error)
+            if (receipt.current) {
+                setNotice({
+                    error: true,
+                    retry: plan,
+                    text: "Payment verification is pending. Retry here without paying again."
+                })
+            } else if (!controller.signal.aborted) {
+                const text = error.response?.status === 409
+                    ? "Your account changed. Refresh before checking out."
+                    : "Could not open checkout. Check your connection and try again."
+                setNotice({ error: true, text })
+            }
+        } finally {
+            inProgress.current = null
             setPayingFor(null)
         }
     }
@@ -117,7 +113,7 @@ function Plan() {
             <div className='relative mx-auto max-w-6xl'>
                 <div className='mb-12 flex items-center justify-between'>
                     <button
-                        onClick={() => navigate(-1)}
+                        onClick={() => navigate("/")}
                         className='
               flex
               items-center
@@ -180,14 +176,30 @@ function Plan() {
                     </h1>
 
                     <p className="mt-4 text-sm leading-6 text-slate-500 dark:text-slate-400">
-                        Choose a plan that gives you the AI credits
-                        you need to build and iterate faster.
+                        Your balance is {userData?.credits ?? 0} AI credits. Each AI request costs 10 credits.
                     </p>
+                    {notice && (
+                        <div role={notice.error ? "alert" : "status"}
+                            className={`mt-4 text-sm ${notice.error ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-300"}`}>
+                            {notice.text}
+                            {notice.retry && (
+                                <button className="ml-2 font-semibold underline"
+                                    onClick={() => handlePayment(notice.retry)}>
+                                    Retry verification
+                                </button>
+                            )}
+                        </div>
+                    )}
                 </div>
                 <div className='grid gap-5 md:grid-cols-3'>
                     {plans.map((plan, index) => {
                         const Icon = plan.icon
                         const isCurrentPlan = plan.key === currentPlan
+                        const included = plan.key === "free" || (currentPlan === "team" && plan.key === "pro")
+                        const disabled = included || !userId || Boolean(payingFor || notice?.retry)
+                        let label = isCurrentPlan ? `Buy ${plan.credits}` : plan.button
+                        if (included) label = isCurrentPlan ? "Current Plan" : "Included"
+                        if (payingFor === plan.key) label = "Processing..."
                         return (
                             <motion.div
                                 key={plan.name}
@@ -299,8 +311,8 @@ function Plan() {
                                 </div>
 
                                 <button
-                                    onClick={() => handlePayment(plan)}
-                                    disabled={isCurrentPlan || Boolean(payingFor)}
+                                    onClick={() => handlePayment(plan.key)}
+                                    disabled={disabled}
                                     className={`
                     mt-5
                     w-full
@@ -309,7 +321,7 @@ function Plan() {
                     text-xs
                     font-semibold
                     transition
-                    ${isCurrentPlan
+                    ${disabled
                                             ? `
                           cursor-default
                           bg-slate-100
@@ -333,7 +345,7 @@ function Plan() {
                           dark:text-slate-900
                         `
                                         }
-                  `}>   {payingFor === plan.key ? "Processing..." : isCurrentPlan ? "Current Plan" : plan.button}
+                  `}>   {label}
 
                                 </button>
 
@@ -373,7 +385,7 @@ function Plan() {
                 </div>
 
                 <div className='mt-10 text-center text-[11px] text-slate-400 dark:text-slate-600'>
-                    Credits reset every month. Unused credits do not roll over.
+                    Each purchase adds credits once. There is no automatic renewal or monthly reset.
                 </div>
 
             </div>

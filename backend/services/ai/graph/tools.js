@@ -2,6 +2,8 @@ import { tool } from "@langchain/core/tools"
 import { createFile, createFolder, deleteFile, getFile, getTree, updateFile } from "../utils/fetchFileAPIs.js"
 import z from "zod"
 
+const objectId = z.string().regex(/^[0-9a-f]{24}$/i)
+
 const compactTree = (items = []) => {
     return items.map((item) => ({
         _id: item._id,
@@ -19,9 +21,11 @@ const compactTree = (items = []) => {
 }
 
 export const fileTools = ({ projectId, userId }) => {
+    // Keep revisions server-side so the model cannot invent a version or
+    // silently overwrite edits made while it was generating the next change.
+    const revisions = new Map()
     const getTreeTool = tool(
         async () => {
-            console.log("ai tool-get_tree")
             const result = await getTree({ projectId, userId })
             const tree = compactTree(result)
             return JSON.stringify({
@@ -60,26 +64,10 @@ children
 
     const getFileTool = tool(
         async ({ fileId }) => {
-            console.log("ai tool-get_file")
-            const file = await getFile({ userId, id: fileId })
+            const file = await getFile({ userId, projectId, id: fileId })
+            if (file?.type !== "file") throw new Error("Choose a file ID from get_tree.")
 
-            if (file && file.type != "file") {
-                console.log("get file blocked , id is folder")
-                return JSON.stringify({
-                    success: false,
-                    error:"The provided ID belongs to a folder, not a file.",
-                    instruction:"Do not call get_file for folders. Use the folder ID as parentId."
-                })
-            }
-              
-            if(!file){
-                console.log("file not found")
-                 return JSON.stringify({
-                    success: false,
-                    error:"file not found",       
-                })
-            }
-
+            revisions.set(file._id, file.updatedAt)
             return JSON.stringify({
                 success: true,
                 file:{
@@ -111,14 +99,13 @@ The response contains the complete file content.
 
 `,
             schema: z.object({
-                fileId:z.string()
+                fileId: objectId
             })
         }
     )
     
     const createFolderTool = tool(
         async ({ name,parentId }) => {
-            console.log("ai tool-create_folder")
             const folder = await createFolder({projectId, userId ,name,parentId})
 
 
@@ -150,15 +137,15 @@ RULES:
 `,
             schema: z.object({
                 name:z.string(),
-                parentId:z.string().nullable()
+                parentId: objectId
             })
         }
     )
 
      const createFileTool = tool(
         async ({ name,parentId,content,language }) => {
-            console.log("ai tool-create_file")
             const file = await createFile({projectId, userId ,name,parentId,content,language:language || "plaintext"})
+            revisions.set(file._id, file.updatedAt)
 
 
             return JSON.stringify({
@@ -196,7 +183,7 @@ For a React/Vite project, create ALL required files.
 `,
             schema: z.object({
                 name:z.string(),
-                parentId:z.string(),
+                parentId: objectId,
                 language:z.string().optional(),
                 content:z.string()
             })
@@ -205,8 +192,10 @@ For a React/Vite project, create ALL required files.
 
      const updateFileTool = tool(
         async ({ name,content,fileId }) => {
-            console.log("ai tool-update_file")
-            const file = await updateFile({userId,name,content,id:fileId})
+            const expectedUpdatedAt = revisions.get(fileId)
+            if (!expectedUpdatedAt) throw new Error("Call get_file before updating this file.")
+            const file = await updateFile({userId,projectId,name,content,id:fileId,expectedUpdatedAt})
+            revisions.set(file._id, file.updatedAt)
 
 
             return JSON.stringify({
@@ -241,15 +230,15 @@ RULES:
             schema: z.object({
                 name:z.string(),
                 content:z.string(),
-                fileId:z.string()
+                fileId: objectId
             })
         }
     )
 
      const deleteFileTool = tool(
         async ({fileId}) => {
-            console.log("ai tool-delete_file")
-            const file = await deleteFile({userId,id:fileId})
+            const file = await deleteFile({userId,projectId,id:fileId})
+            revisions.delete(fileId)
 
 
             return JSON.stringify({
@@ -279,7 +268,7 @@ STRICT RULES:
 
 `,
             schema: z.object({
-                fileId:z.string()
+                fileId: objectId
             })
         }
     )

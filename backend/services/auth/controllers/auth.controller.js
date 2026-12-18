@@ -1,122 +1,56 @@
 import { app } from "../config/firebase.js"
 import { getAuth } from "firebase-admin/auth"
 import User from "../models/user.model.js"
-import crypto from "crypto"
+import { randomUUID } from "node:crypto"
 import redis from "../../../shared/redis/redis.js"
+import { toSessionUser } from "./credits.js"
 
-const toSessionUser = (user) => ({
-  _id: user._id,
-  name: user.name,
-  email: user.email,
-  avatar: user.avatar,
-  credits: user.credits,
-  plan: user.plan || "free"
-})
+export const login = async (req, res) => {
+    const token = req.body?.token
+    if (!token || typeof token !== "string") {
+        return res.status(400).json({ message: "Missing sign-in token" })
+    }
 
-const refreshSessionUser = async (user) => {
-  const sessionId = await redis.get(`user-session-${user._id}`)
-  if (!sessionId) return
-
-  await redis.set(
-    `session-${sessionId}`,
-    JSON.stringify(toSessionUser(user)),
-    "EX",
-    7 * 24 * 60 * 60
-  )
-}
-
-export const login=async (req,res)=>{
+    let decoded
     try {
-        const { token } = req.body
-        const decoded= await getAuth(app).verifyIdToken(token);
-        let user = await User.findOne({
-            firebaseUid: decoded.uid
-        })
+        decoded = await getAuth(app).verifyIdToken(token)
+    } catch {
+        return res.status(401).json({ message: "Invalid or expired sign-in token" })
+    }
+    if (!decoded.email || !decoded.email_verified) {
+        return res.status(403).json({ message: "A verified email address is required" })
+    }
 
-        if (!user) {
-            user = await User.create({
-                firebaseUid: decoded.uid,
-                name: decoded.name,
+    try {
+        const user = await User.findOneAndUpdate(
+            { firebaseUid: decoded.uid },
+            { $set: {
+                name: decoded.name?.trim() || decoded.email.split("@")[0],
                 email: decoded.email,
-                avatar: decoded.picture
-            })
-        }
-
-        const sessionId = crypto.randomUUID()
-        await Promise.all([
-          redis.set(`user-session-${user._id}`, sessionId, "EX", 7 * 24 * 60 * 60),
-          redis.set(`session-${sessionId}`, JSON.stringify(toSessionUser(user)), "EX", 7 * 24 * 60 * 60)
-        ])
-
+                avatar: decoded.picture || ""
+            } },
+            { upsert: true, returnDocument: "after", runValidators: true }
+        )
+        const sessionId = randomUUID()
+        const lifetime = 7 * 24 * 60 * 60
+        await redis.set(`session-${sessionId}`, JSON.stringify({ _id: user._id }), "EX", lifetime)
         res.cookie("session", sessionId, {
             httpOnly: true,
-            secure: process.env.NODE_ENV==="production",
-            sameSite: process.env.NODE_ENV==="production"?"none":"strict",
-            maxAge: 7 * 24 * 60 * 60 * 1000
+            secure: process.env.NODE_ENV === "production",
+            sameSite: process.env.NODE_ENV === "production" ? "none" : "strict",
+            path: "/",
+            maxAge: lifetime * 1000
         })
-
-        return res.status(200).json(toSessionUser(user))
+        return res.json(toSessionUser(user))
     } catch (error) {
-        return res.status(500).json({ message: `login error ${error}` })
+        if (error.code === 11000) return res.status(409).json({ message: "Account already exists" })
+        return res.status(503).json({ message: "Could not start your session. Please retry." })
     }
 }
 
-
-export const logout = async (req,res) => {
-    try {
-        const sessionId = req.cookies?.session
-        await redis.del(`session-${sessionId}`)
-
-        res.clearCookie("session")
-        return res.status(200).json({ message: "logout successfully" })
-    } catch (error) {
-        return res.status(500).json({ message: `logout error ${error}` })
-    }
-}
-
-
-
-export const deductCredits = async (req, res) => {
-  try {
-    const { userId, amount } = req.body
-    if (!userId) {
-      return res.status(401).json({ message: "userId not found" })
-    }
-    const user = await User.findOneAndUpdate(
-      { _id: userId, credits: { $gte: amount } },
-      {
-        $inc: {
-          credits: -amount
-        }
-      }, { returnDocument: "after" }).select("_id name email avatar credits plan")
-
-    if (!user) {
-      return res.status(401).json({ message: "insufficient credits" })
-    }
-    await refreshSessionUser(user)
-    return res.status(200).json({ credits:user.credits })
-  } catch (error) {
-       return res.status(500).json({ message: `deduct credits ${error}` })
-  }
-}
-
-export const addCredits = async (req, res) => {
-  try {
-    const { userId, credits, plan } = req.body
-    if (!userId) {
-      return res.status(401).json({ message: "userId not found" })
-    }
-   
-    const update = { $inc: { credits: Number(credits) } }
-    if (plan) update.$set = { plan }
-    const user = await User.findByIdAndUpdate(userId, update, { new: true })
-    if (!user) {
-      return res.status(401).json({ message: "user not found" })
-    }
-
-    await refreshSessionUser(user)
-    return res.status(200).json(toSessionUser(user))
-  } catch (error) {
-       return res.status(500).json({ message: `add credits ${error}` })
-  }
+// Read the current balance for every session, including other devices.
+export const getCurrentUser = async (req, res) => {
+    const user = await User.findById(req.headers["x-user-id"])
+    if (!user) return res.status(401).json({ message: "Account unavailable" })
+    return res.json(toSessionUser(user))
 }

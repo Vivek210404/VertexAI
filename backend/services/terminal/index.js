@@ -1,281 +1,140 @@
+import "dotenv/config"
 import express from "express"
-import dotenv from "dotenv"
-import { connectDb } from "./config/db.js"
-import http from "http"
+import http from "node:http"
+import { randomUUID } from "node:crypto"
+import { execFile } from "node:child_process"
 import { Server } from "socket.io"
-import os from "os"
-import path from "path"
-import fs from "fs/promises"
 import pty from "node-pty"
-dotenv.config()
-
+import redis from "../../shared/redis/redis.js"
+import { consumeTicket, syncProject } from "./workspace.js"
 
 const port = process.env.PORT || 8005
+const origin = new URL(process.env.FRONTEND_URL || "http://localhost:5173").origin
+const image = process.env.TERMINAL_SANDBOX_IMAGE
+const local = !image && process.env.NODE_ENV !== "production" && !process.env.RENDER &&
+  ["localhost", "127.0.0.1", "[::1]"].includes(new URL(origin).hostname)
 const app = express()
-app.use(express.json())
-
-const fileServiceUrl = process.env.FILE_SERVICE_URL || "http://localhost:8003"
-
-const WORKSPACE_ROOT = path.join(os.tmpdir(), "vertex-ai")   // c://temp/vertex-ai/1243
-
-const SHELL = process.platform === "win32" ? "powershell.exe" : "bash"
-
-
-const server = http.createServer(app)
+export const server = http.createServer(app)
 const io = new Server(server, {
-  cors: {
-    origin: true,
-    credentials: true
+  cors: { origin },
+  allowRequest: (req, callback) => callback(null, req.headers.origin === origin)
+})
+
+function dimension(value, fallback, min, max) {
+  return Number.isFinite(value) ? Math.min(max, Math.max(min, Math.floor(value))) : fallback
+}
+
+function startShell(root, cols, rows) {
+  // A remote project must never run directly on the service host.
+  const env = { TERM: "xterm-256color", FORCE_COLOR: "1" }
+  for (const key of ["PATH", "HOME", "USERPROFILE", "SystemRoot", "TEMP", "TMP", "LANG", "PSModulePath"]) {
+    if (process.env[key]) env[key] = process.env[key]
+  }
+  const options = { cwd: root, name: "xterm-256color", cols, rows, env }
+  if (local) {
+    const windows = process.platform === "win32"
+    const shell = pty.spawn(windows ? "powershell.exe" : "bash", windows ? ["-NoProfile"] : ["--noprofile", "--norc"], options)
+    return { shell, stop: () => shell.kill() }
+  }
+  if (!image || !process.getuid?.()) throw new Error("An isolated non-root terminal runner is required")
+  const name = `vertex-${randomUUID()}`
+  const shell = pty.spawn("docker", [
+    "run", "--name", name, "--rm", "-it", "--init", "--network=none", "--cap-drop=ALL",
+    "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m", "--cpus=1",
+    "--user", `${process.getuid()}:${process.getgid()}`, "-e", "HOME=/tmp",
+    "--mount", `type=bind,source=${root},target=/workspace`, "-w", "/workspace",
+    image, "bash"
+  ], options)
+  return { shell, stop: () => {
+    execFile("docker", ["stop", "-t", "1", name], { timeout: 5000 }, () => {})
+    shell.kill()
+  } }
+}
+
+io.use(async (socket, next) => {
+  if (!local && (!image || !process.getuid?.())) return next(new Error("Isolated terminal unavailable"))
+  try {
+    socket.data.grant = await consumeTicket(redis, socket.handshake.auth?.ticket)
+    next()
+  } catch {
+    next(new Error("Terminal session unavailable. Reopen the terminal to retry."))
   }
 })
 
-
-const sessions = new Map()
-
-const send = (socket, data) => {
-  if (!socket.connected) {
-    return;
+io.on("connection", socket => {
+  const grant = socket.data.grant
+  let running
+  let busy = false
+  let pending = false
+  const send = data => socket.emit("terminal:data", data)
+  const fail = () => {
+    send("\r\nTerminal session ended. Reopen the terminal to retry.\r\n")
+    socket.disconnect(true)
   }
-  socket.emit("terminal:data", String(data || ""))
-}
-
-
-const safeName = (name) => {
-  if (!name || name === "." || name === ".." || name.includes("/") || name.includes("\\")) {
-    throw new Error(`Invalid file/folder name: ${name}`)
-  }
-  return name
-}
-
-const workspace = (projectId) => {
-  return path.join(WORKSPACE_ROOT, String(projectId))
-}
-
-const normaliseCols = (cols) => {
-  const value = Number(cols)
-  if (!Number.isFinite(value)) {
-    return 80
-  }
-
-  return Math.max(20, Math.min(Math.floor(value), 500))
-}
-
-const normaliseRows = (rows) => {
-  const value = Number(rows)
-  if (!Number.isFinite(value)) {
-    return 30
-  }
-
-  return Math.max(5, Math.min(Math.floor(value), 200))
-}
-
-
-const getTree = async (
-  projectId,
-  userId
-) => {
-  const url = `${fileServiceUrl}/tree/${projectId}`
-
-  const response = await fetch(url, {
-    headers: {
-      "x-user-id": String(userId)
-    }
-  })
-
-  const text = await response.text()
-  let data = {}
-  try {
-    data = text ? JSON.parse(text) : {}
-  } catch (error) {
-    data = { message: text }
-  }
-
-  if (!response.ok) {
-    throw new Error(data?.message || `File service returned ${response.status}`);
-  }
-
-
-
-  return Array.isArray(data) ? data : []
-}
-
-
-const writeNodes = async (nodes, directory) => {
-  if (!Array.isArray(nodes)) return;
-
-  await Promise.all(nodes.map(async (node) => {
-    const name = safeName(node.name)
-    const target = path.join(directory, name)
-    if (node.type === "folder") {
-      await fs.mkdir(target, { recursive: true })
-      await writeNodes(node.children || [], target)
-      return;
-    }
-    if (node.type === "file") {
-      await fs.mkdir(path.dirname(target), { recursive: true })
-      await fs.writeFile(target, node.content || "", "utf8")
-    }
-  }))
-
-}
-
-
-const syncProject = async (projectId, userId) => {
-  const tree = await getTree(projectId, userId)
-
-  const root = workspace(projectId)
-  await fs.mkdir(root, { recursive: true })
-
-  if (tree.length == 1 && tree[0]?.type == "folder") {
-    await writeNodes(tree[0].children || [], root)
-  } else {
-    await writeNodes(tree, root)
-  }
-
-  return {
-    tree,
-    root
-  }
-}
-
-
-io.on("connection", (socket) => {
-  console.log("Terminal Connected", socket?.id)
-
-  socket.on("terminal:init", async ({ projectId, userId, cols = 80, rows = 30 }) => {
+  const checkSession = setInterval(async () => {
     try {
-      console.log("terminal initialized")
-      projectId = String(projectId)
-      userId = String(userId)
+      if (!await redis.exists(`session-${grant.sessionId}`)) fail()
+    } catch {
+      fail()
+    }
+  }, 30000)
+  socket.once("disconnect", () => {
+    clearInterval(checkSession)
+    try { running?.stop() } catch { /* Already exited. */ }
+    running = null
+  })
 
-      if (!projectId || !userId) {
-        throw new Error("Project ID and User ID are required");
-      }
-
-      const existingSession = sessions.get(socket.id)
-
-      if (existingSession) {
-        try {
-          existingSession.ptyProcess.kill()
-        } catch (error) { }
-        sessions.delete(socket.id)
-      }
-
-      cols = normaliseCols(cols)
-      rows = normaliseRows(rows)
-
-      const { root } = await syncProject(projectId, userId)
-
-      const ptyProcess = pty.spawn(
-        SHELL,
-        [],
-        {
-          name: "xterm-256color",
-          cols,
-          rows,
-          cwd: root,
-          env: {
-            ...process.env,
-            FORCE_COLOR: "1",
-          }
-        }
-      )
-
-
-      ptyProcess.onData((data) => {
-        send(socket, data)
+  socket.once("terminal:init", async dimensions => {
+    try {
+      const cols = dimension(dimensions?.cols, 80, 20, 500)
+      const rows = dimension(dimensions?.rows, 30, 5, 200)
+      const root = await syncProject(grant)
+      if (!socket.connected) return
+      running = startShell(root, cols, rows)
+      running.shell.onData(send)
+      running.shell.onExit(({ exitCode }) => {
+        running = null
+        send(`\r\n[shell exited: ${exitCode}]\r\n`)
+        socket.disconnect(true)
       })
-
-      ptyProcess.onExit(({ exitCode }) => {
-        send(socket, `\r\n\x1b[90m[shell exited: ${exitCode}]\x1b[0m\r\n`)
-        const session = sessions.get(socket.id)
-        if (session?.ptyProcess == ptyProcess) {
-          sessions.delete(socket.id)
-        }
-      })
-
-      sessions.set(socket.id, {
-        projectId,
-        userId,
-        cwd: root,
-        ptyProcess
-      })
-
-
       socket.emit("terminal:ready", { cols, rows })
-
-
-
-    } catch (error) {
-      console.log("terminal:init error", error)
-      send(socket, `\r\n\x1b[31m${error.message}\x1b[0m\r\n`)
+      if (pending) await sync()
+    } catch {
+      fail()
     }
   })
 
-  socket.on("terminal:write", (data) => {
-    const session = sessions.get(socket.id)
-    if (!session) return;
-    session.ptyProcess.write(String(data))
-  })
-
-  socket.on("terminal:sync", async () => {
-    const session = sessions.get(socket.id)
-    if (!session) return
-    if (session.syncing) {
-      session.syncPending = true
+  async function sync() {
+    if (!running || busy) {
+      pending = true
       return
     }
-    session.syncing = true
+    busy = true
     try {
-      await syncProject(session.projectId, session.userId)
+      do {
+        pending = false
+        await syncProject(grant)
+      } while (pending && socket.connected)
       socket.emit("terminal:synced")
-    } catch (error) {
-      send(socket, `\r\n\x1b[31mProject sync failed: ${error.message}\x1b[0m\r\n`)
+    } catch {
+      send("\r\nProject sync failed. Check access, file names and local changes.\r\n")
     } finally {
-      session.syncing = false
-      if (session.syncPending) {
-        session.syncPending = false
-        socket.emit("terminal:sync-needed")
-      }
+      busy = false
     }
+  }
+  socket.on("terminal:sync", sync)
+  socket.on("terminal:write", data => {
+    if (typeof data !== "string") return
+    try { running?.shell.write(data) } catch { fail() }
   })
-
-  socket.on("terminal:resize", ({ cols, rows }) => {
-    const session = sessions.get(socket.id)
-    if (!session) return;
-    cols=Number(cols)
-    rows=Number(rows)
-
-    if(!Number.isFinite(cols) || !Number.isFinite(rows))return;
-    cols=normaliseCols(cols)
-    rows=normaliseRows(rows)
-    session.ptyProcess.resize(cols,rows);
-  })
-
-  socket.on("disconnect",()=>{
-    console.log("terminal disconnected")
-    const session = sessions.get(socket.id)
-    if (session){
-      try {
-         session.ptyProcess.kill()
-      } catch {}
-      sessions.delete(socket.id)
-    }
-  })
-
-
-})
-
-
-
-app.get("/health",(req,res)=>{
-  return res.json({
-    success:true,
-    service:"terminal"
+  socket.on("terminal:resize", size => {
+    try {
+      running?.shell.resize(dimension(size?.cols, 80, 20, 500), dimension(size?.rows, 30, 5, 200))
+    } catch { fail() }
   })
 })
 
-server.listen(port, () => {
-  connectDb()
-  console.log(`terminal service started at ${port}`)
-})
+app.get("/health", (req, res) => res.json({ service: "terminal", enabled: local || Boolean(image && process.getuid?.()) }))
+if (process.env.NODE_ENV !== "test") {
+  server.listen(port, local ? "127.0.0.1" : "0.0.0.0", () => console.log(`Terminal listening on ${port}`))
+}

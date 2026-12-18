@@ -31,6 +31,7 @@ const paymentSchema=new mongoose.Schema({
     type:String,
     default:null
   },
+  creditedAt: Date,
   status:{
     type:String,
     enum:["paid","created","failed"],

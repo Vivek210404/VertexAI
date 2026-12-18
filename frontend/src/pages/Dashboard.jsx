@@ -1,72 +1,70 @@
 import { signInWithPopup } from "firebase/auth";
-import React, { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { FcGoogle } from "react-icons/fc";
 import { auth, googleProvider } from "../../firebase";
-import { login } from "../features/login";
-import { useState } from "react";
+import { login, signInMessage, startRedirect } from "../features/login";
 import { useDispatch, useSelector } from "react-redux";
 import { setUserdata } from "../redux/userSlice";
 import NavBar from "../components/NavBar";
 import SideBar from "../components/SideBar";
 import { Folder, Loader2, Menu, Plus, X } from "lucide-react";
-import { getProjects, getStarredProjects } from "../features/project";
+import { getProjects } from "../features/project";
 import { setProjects } from "../redux/projectSlice";
 import ProjectCard from "../components/ProjectCard";
 import CreateProjectModal from "../components/CreateProjectModal";
 
-function Dashboard() {
+function Dashboard({ initialError = "" }) {
   const [loading, setLoading] = useState(false);
+  const [loginError, setLoginError] = useState(initialError)
+  const [popupBlocked, setPopupBlocked] = useState(false)
   const [activeSession, setActiveSession] = useState("projects");
-  const [loadingProjects, setLoadingProjects] = useState(false);
+  const [loadingProjects, setLoadingProjects] = useState(true);
+  const [listError, setListError] = useState(false)
+  const [retry, setRetry] = useState(0)
   const [openModal, setOpenModal] = useState(false);
   const [mobileSideBarOpen, setMobileSidebarOpen] = useState(false);
 
   const dispatch = useDispatch();
   const { userData } = useSelector((state) => state.user);
-  const { projects, starredProjects } = useSelector((state) => state.project);
+  const allProjects = useSelector(state => state.project.projects)
+  const projects = activeSession === "starred" ? allProjects.filter(p => p.starred) : allProjects
 
   const handleLogin = async () => {
     setLoading(true);
+    setLoginError("")
     try {
       const result = await signInWithPopup(auth, googleProvider);
-      const token = await result.user.getIdToken();
-      const data = await login(token);
-      if (data) dispatch(setUserdata(data));
+      dispatch(setUserdata(await login(result)))
     } catch (error) {
-      console.error("Sign-in failed", error);
+      setPopupBlocked(error.code === "auth/popup-blocked")
+      setLoginError(signInMessage(error))
     } finally {
       setLoading(false);
     }
   };
 
-  const fetchAllProjects = async () => {
-    setLoadingProjects(true);
+  const redirectLogin = async () => {
+    setLoading(true)
+    setLoginError("")
     try {
-      const data = await getProjects();
-      if (Array.isArray(data)) dispatch(setProjects(data));
-    } finally {
-      setLoadingProjects(false);
+      await startRedirect()
+    } catch (error) {
+      setLoginError(signInMessage(error))
+      setLoading(false)
     }
-  };
-
-  const fetchStarredProjects = async () => {
-    setLoadingProjects(true);
-    try {
-      const data = await getStarredProjects();
-      if (Array.isArray(data)) dispatch(setProjects(data));
-    } finally {
-      setLoadingProjects(false);
-    }
-  };
+  }
 
   useEffect(() => {
-    if (!userData) return;
-    if (activeSession == "projects") {
-      fetchAllProjects();
-    } else {
-      fetchStarredProjects();
-    }
-  }, [activeSession, userData?._id]);
+    if (!userData?._id) return
+    let active = true
+    getProjects().then(data => {
+      if (!active) return
+      if (Array.isArray(data)) dispatch(setProjects(data))
+      setListError(!Array.isArray(data))
+      setLoadingProjects(false)
+    })
+    return () => { active = false }
+  }, [dispatch, userData?._id, retry])
 
   if (!userData) {
     return (
@@ -94,6 +92,12 @@ function Dashboard() {
             <FcGoogle />
             {loading ? "Signing in..." : "Continue with Google"}
           </button>
+          {loginError && <p role="alert" className="mt-4 text-sm text-red-600 dark:text-red-300">{loginError}</p>}
+          {popupBlocked && (
+            <button disabled={loading} onClick={redirectLogin} className="mt-3 text-sm font-medium text-indigo-600 dark:text-indigo-300">
+              Sign in with Google in this tab
+            </button>
+          )}
 
           <p className="mt-5 text-[11px] text-slate-400 dark:text-slate-600">
             By continuing you agree to our Terms & Privacy Policy.
@@ -139,7 +143,10 @@ function Dashboard() {
                 </div>
                 <SideBar
                   activeSession={activeSession}
-                  setActiveSession={setActiveSession}
+                  setActiveSession={session => {
+                    setActiveSession(session)
+                    setMobileSidebarOpen(false)
+                  }}
                 />
               </div>
             </div>
@@ -226,6 +233,7 @@ function Dashboard() {
                   dark:text-slate-900
 "
                 onClick={() => setOpenModal(true)}
+                disabled={loadingProjects || listError}
               >
                 <Plus size={16} />
                 New Project
@@ -247,7 +255,15 @@ function Dashboard() {
                   className="animate-spin text-slate-400 dark:text-slate-500"
                 />
               </div>
-            ) : projects?.length == 0 ? (
+            ) : listError ? (
+              <div role="alert" className="text-sm text-red-500">
+                Couldn’t load your projects.
+                <button className="ml-2 underline" onClick={() => {
+                  setLoadingProjects(true)
+                  setRetry(value => value + 1)
+                }}>Try again</button>
+              </div>
+            ) : projects.length === 0 ? (
               <div
                 className="mb-8 flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/40  px-4
                   py-12
@@ -285,7 +301,7 @@ function Dashboard() {
                   xl:grid-cols-4
 "
               >
-                {projects?.map((p, i) => (
+                {projects.map(p => (
                   <ProjectCard key={p._id} project={p} />
                 ))}
               </div>
@@ -296,7 +312,7 @@ function Dashboard() {
 
       {openModal && (
         <CreateProjectModal
-          open={openModal}
+          onCreated={() => setActiveSession("projects")}
           onClose={() => setOpenModal(false)}
         />
       )}

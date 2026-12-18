@@ -1,20 +1,14 @@
+import "dotenv/config"
 import express from "express"
-import dotenv from "dotenv"
+import { mountService } from "../../shared/service.js"
 import { connectDb } from "./config/db.js"
 import router from "./routes/file.route.js"
-dotenv.config()
-const port=process.env.PORT || 8003
+import File from "./models/file.model.js"
 
-const app=express()
-app.use(express.json())
+const app = express()
+const port = process.env.PORT || 8003
+mountService(app, "file", router, express.json({ limit: "4mb" }))
 
-app.use("/",router);
-
-app.get("/",(req,res)=>{
-    res.json({"message":"hello from file service"});
-})
-
-app.listen(port,()=>{
-    connectDb()
-    console.log(`file service started at ${port}`)
-})
+await connectDb()
+await File.init()
+app.listen(port, () => console.log(`file listening on ${port}`))

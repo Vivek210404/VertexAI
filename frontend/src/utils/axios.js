@@ -1,8 +1,6 @@
-import axios from "axios";
+import axios from "axios"
 
-const api=axios.create({
-    baseURL:import.meta.env.VITE_SERVER_URL,
-    withCredentials:true
-})
+export const serverUrl = (import.meta.env.VITE_SERVER_URL || "").replace(/\/+$/, "")
+const api = axios.create({ baseURL: serverUrl, withCredentials: true, timeout: 90000 })
 
 export default api

@@ -1,10 +1,10 @@
 import { initializeApp } from "firebase/app";
-import { getAnalytics } from "firebase/analytics";
+import { getAnalytics, isSupported } from "firebase/analytics";
 import { getAuth, GoogleAuthProvider } from "firebase/auth"
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
-  authDomain: "ai-ide-cf32c.firebaseapp.com",
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || "ai-ide-cf32c.firebaseapp.com",
   projectId: "ai-ide-cf32c",
   storageBucket: "ai-ide-cf32c.firebasestorage.app",
   messagingSenderId: "176285695352",
@@ -14,6 +14,8 @@ const firebaseConfig = {
 
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
-const analytics = getAnalytics(app);
+isSupported().then(supported => {
+  if (supported) getAnalytics(app)
+}).catch(() => {})
 export const auth =getAuth(app)
 export const googleProvider=new GoogleAuthProvider();

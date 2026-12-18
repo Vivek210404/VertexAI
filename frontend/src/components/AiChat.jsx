@@ -1,5 +1,8 @@
 import { Bot, FileMinus, FilePen, FilePlus2, FolderPlus, Loader2, Send, Sparkles, User } from 'lucide-react'
-import React, { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useDispatch } from 'react-redux'
+import { setUserdata } from '../redux/userSlice'
+import { serverUrl } from '../utils/axios'
 import { AnimatePresence, motion } from "motion/react"
 
 const TOOL_META = {
@@ -32,161 +35,107 @@ const ToolBadge = ({ toolType, detail }) => {
 
 
 
-function AiChat({ projectId, history = [], reloadTree }) {
+// SSE records can straddle chunks, including a split UTF-8 character or CRLF pair.
+async function readEvents(body, onEvent) {
+    const reader = body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ""
+    try {
+        while (true) {
+            const { value, done } = await reader.read()
+            buffer += decoder.decode(value, { stream: !done })
+            const records = buffer.split(/\r?\n\r?\n/)
+            buffer = done ? "" : records.pop()
+            for (const record of records) {
+                const lines = record.split(/\r?\n/)
+                const event = lines.find(line => line.startsWith("event:"))?.slice(6).trim() || "message"
+                const payload = lines.filter(line => line.startsWith("data:"))
+                    .map(line => line.slice(5).trimStart()).join("\n")
+                if (payload) onEvent(event, JSON.parse(payload))
+            }
+            if (done) break
+        }
+    } finally {
+        reader.releaseLock()
+    }
+}
+
+function AiChat({ projectId, reloadTree }) {
     const [messages, setMessages] = useState([])
     const [message, setMessage] = useState("")
-    const [loading,setLoading]=useState(false)
-    const onEvent = async (toolType, data) => {
-        if (toolType == "file_created") {
-            reloadTree()
-            setMessages((prev) => [...prev, { role: "tool", toolType: "file_created", detail: data.file?.name }])
+    const [loading, setLoading] = useState(false)
+    const request = useRef(null)
+    const dispatch = useDispatch()
 
-        }
-        if (toolType == "file_updated") {
-            reloadTree()
-            setMessages((prev) => [...prev, { role: "tool", toolType: "file_updated", detail: data.file?.name }])
-        }
-        if (toolType == "file_deleted") {
-            reloadTree()
-            setMessages((prev) => [...prev, { role: "tool", toolType: "file_deleted", detail: data.file?.name }])
-        }
-        if (toolType == "folder_created") {
-            reloadTree()
-            setMessages((prev) => [...prev, { role: "tool", toolType: "folder_created", detail: data.folder?.name }])
-        }
+    useEffect(() => () => request.current?.abort(), [])
 
-        if (toolType == "message") {
+    const onEvent = (type, data) => {
+        if (Object.hasOwn(TOOL_META, type)) {
             reloadTree()
-            const content = data?.content;
-            if (!content) return;
-            setMessages((prev) => {
-                let copy = [...prev]
-                let last = copy[copy.length - 1]
-                if (last?.role == "assistant") {
-                    copy[copy.length - 1] = { ...last, content }
-                } else {
-                    copy.push({ role: "assistant", content })
-                }
-
-                return copy
-            })
-            return;
+            const detail = data.file?.name ?? data.folder?.name
+            setMessages(prev => [...prev, { role: "tool", toolType: type, detail }])
+        } else if (type === "credits" && data.user?._id) {
+            dispatch(setUserdata(data.user))
+        } else if (type === "message" && typeof data.content === "string" && data.content) {
+            setMessages(prev => [...prev, { role: "assistant", content: data.content }])
+        } else if (type === "error") {
+            throw new Error(data.message || "AI request failed.")
         }
-
-        if (toolType == "error") {
-            throw new Error(data.message || "Ai error")
-        }
-
     }
+
     const handleChat = async () => {
-        const msg = message.trim()
+        const prompt = message.trim()
+        if (!prompt || request.current) return
 
-    if (!msg || loading) return
+        const controller = new AbortController()
+        request.current = controller
         setLoading(true)
+        setMessage("")
+        setMessages(prev => [...prev, { role: "user", content: prompt }])
+        const history = messages
+            .filter((msg, index) => !msg.error && msg.role !== "tool" && !messages[index + 1]?.error)
+            .slice(-6)
         try {
-            setMessages((prev)=>[...prev,{role:"user",content:message}])
-            let msg=message
-            setMessage("")
-            history=messages
-            const response = await fetch(`${import.meta.env.VITE_SERVER_URL}/api/ai/chat`, {
+            const response = await fetch(`${serverUrl}/api/ai/chat`, {
                 method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    Accept: "text/event-stream"
-                },
-                credentials: 'include',
-                body: JSON.stringify({
-                    projectId,
-                    message:msg,
-                    history
-                })
+                headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+                credentials: "include",
+                signal: controller.signal,
+                body: JSON.stringify({ projectId, message: prompt, history })
             })
-
-           
 
             if (!response.ok) {
-                let msg = "Ai Request Failed"
-                try {
-                    const data = await response.json()
-                    msg = data?.message || msg
-                } catch { }
-
-                throw new Error(msg)
+                const data = await response.json().catch(() => null)
+                const fallback = response.status === 402 ? "Insufficient credits." : "AI request failed."
+                throw new Error(data?.message || fallback)
             }
 
-            if (!response.body) {
-                throw new Error("AI streaming is not supported.")
+            if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
+                throw new Error("The AI service did not return a message stream.")
             }
-
-            const reader = response.body.getReader()
-            const decoder = new TextDecoder()
-            let buffer = ""
-
-            try {
-                while (true) {
-                    const { value, done } = await reader.read()
-                    if (done) {
-                        break;
-                    }
-                    buffer += decoder.decode(value, { stream: true })
-                    const events = buffer.split("\n\n");
-                    buffer = events.pop() || ""
-
-                    for (const eventText of events) {
-                        if (!eventText.trim()) {
-                            continue
-                        }
-
-                        let eventType = "message"
-                        let dataText = ""
-                        for (const line of eventText.split("\n")) {
-                            if (line.startsWith("event:")) {
-                                eventType = line.slice(6).trim()
-                            }
-                            if (line.startsWith("data:")) {
-                                dataText += line.slice(5).trim()
-                            }
-                        }
-
-                        if (!dataText) {
-                            continue;
-                        }
-
-                        let data;
-                        try {
-                            data = JSON.parse(dataText)
-                        } catch (error) {
-                            data = {
-                                content: dataText
-                            }
-                        }
-
-                        onEvent(eventType, data)
-                       
-
-                        console.log("eventType", eventType)
-                        console.log("data", data)
-                    }
-
-
-                }
-            } finally {
-                reader.releaseLock()
-                
-            }
-
-
-
+            let received = false
+            let pending = false
+            await readEvents(response.body, (type, data) => {
+                received = true
+                if (type === "start") pending = true
+                if (type === "done") pending = false
+                onEvent(type, data)
+            })
+            if (!received || pending) throw new Error("The AI stream ended early. Check your files before retrying.")
         } catch (error) {
-            console.log(error)
-            return null
-        }
-        finally{
+            if (controller.signal.aborted) return
+            controller.abort()
+            const content = error instanceof SyntaxError ? "Invalid AI response. Try again." : error.message
+            setMessages(prev => [...prev, { role: "assistant", content, error: true }])
+            setMessage(current => current || prompt)
+        } finally {
+            request.current = null
             setLoading(false)
         }
     }
+
     return (
-        <div className='flex w-80 shrink-0 flex-col border-l border-white/[0.06] bg-[#111113]/90 backdrop-blur-xl'>
+        <div className='flex w-full md:w-80 shrink-0 flex-col border-l border-white/[0.06] bg-[#111113]/90 backdrop-blur-xl'>
             <div className='flex h-10 shrink-0 items-center gap-2 border-b border-white/[0.06] px-3'>
                 <span className='text-xs font-semibold tracking-wider text-zinc-300'>VertexAI Chat</span>
             </div>
@@ -206,7 +155,7 @@ function AiChat({ projectId, history = [], reloadTree }) {
                     {messages.map((msg, i) => {
                         if (msg.role == "tool") {
                             return (
-                                <ToolBadge toolType={msg.toolType} detail={msg.detail} />
+                                <ToolBadge key={i} toolType={msg.toolType} detail={msg.detail} />
                             )
                         }
                         const isUser = msg.role == "user"
@@ -235,7 +184,7 @@ function AiChat({ projectId, history = [], reloadTree }) {
                                             : "border border-white/[0.06] bg-white/[0.03] text-zinc-300"
                                     }`}
                                 >
-                                    <p className='whitespace-pre-wrap leading-relaxed'>{msg.content}</p>
+                                    <p className='whitespace-pre-wrap break-words leading-relaxed'>{msg.content}</p>
 
                                 </div>
 
@@ -268,7 +217,8 @@ function AiChat({ projectId, history = [], reloadTree }) {
                         onClick={handleChat}
                         whileHover={{ scale: 1.05 }}
                         whileTap={{ scale: 0.95 }}
-                        disabled={loading}
+                        aria-label="Send message"
+                        disabled={loading || !message.trim()}
                         className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-gradient-to-b from-sky-500 to-sky-600 text-white shadow-[0_1px_0_rgba(255,255,255,0.2)_inset] transition-opacity hover:from-sky-400 hover:to-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
 
                     >

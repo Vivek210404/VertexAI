@@ -28,6 +28,8 @@ const userSchema = new mongoose.Schema({
         default:100,
         min:0
     },
+    creditedOrderIds: { type: [String], select: false },
+    aiCharges: { type: [String], select: false },
     plan: {
         type: String,
         enum: ["free", "pro", "team"],

@@ -1,4 +1,4 @@
-import { AIMessage, HumanMessage, SystemMessage } from "@langchain/core/messages"
+import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from "@langchain/core/messages"
 import { fileTools } from "./tools.js"
 import llm from "../utils/llm.js"
 import { MessagesAnnotation, StateGraph } from "@langchain/langgraph"
@@ -461,6 +461,10 @@ Before finishing, mentally verify:
 - no obvious syntax errors exist
 - requested functionality is implemented
 
+If a tool fails because a file changed, read its latest contents before
+trying again. Preserve the user's edits. If any requested work still fails,
+explain what remains incomplete and why.
+
 If everything is complete:
 
 STOP.
@@ -473,26 +477,14 @@ Return only:
 `
 
 
-const max_messages=12
-
-const getRecentMessages=(
-    messages=[]
-)=>{
-  
-    if(messages.length<=max_messages){
-        return messages
-    }
-   
-    const firstUserMessage=messages.find((message)=>HumanMessage.isInstance(message))
-    const recents=messages.slice(-max_messages)
-     if(firstUserMessage && !recents.includes(firstUserMessage)){
-        return [
-            firstUserMessage,...recents
-        ]
-     }
-    return recents
-
-
+function getRecentMessages(messages) {
+    let start = Math.max(0, messages.length - 12)
+    // A batch of tool results must stay attached to its assistant tool calls.
+    while (start > 0 && ToolMessage.isInstance(messages[start])) start--
+    const recent = messages.slice(start)
+    const currentRequest = messages.findLast(message => HumanMessage.isInstance(message))
+    if (currentRequest && !recent.includes(currentRequest)) recent.unshift(currentRequest)
+    return recent
 }
 
 
@@ -504,7 +496,7 @@ const tools=fileTools({projectId,userId})
 
 const model=llm.bindTools(tools)
 
-const agent=async (state)=>{
+const agent=async (state, config)=>{
   const allMessages=state.messages || []
   const recentMessages=getRecentMessages(allMessages)
   const messages=[
@@ -513,8 +505,7 @@ const agent=async (state)=>{
   ]
 
 
-  const response=await model.invoke(messages)
-  console.log(response)
+  const response=await model.invoke(messages, { signal: config.signal })
   
   return {
     messages:[

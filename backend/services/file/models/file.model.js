@@ -49,6 +49,16 @@ const fileSchema=new mongoose.Schema({
 
 },{timestamps:true})
 
+// Deleted nodes must not prevent recreating the same path. The unique
+// indexes also cover races between the editor and concurrent AI writes.
+fileSchema.index(
+    { owner: 1, projectId: 1, parentId: 1, name: 1 },
+    { unique: true, partialFilterExpression: { isDeleted: false } }
+)
+fileSchema.index(
+    { owner: 1, projectId: 1 },
+    { unique: true, partialFilterExpression: { isDeleted: false, parentId: null } }
+)
 
 const File=mongoose.model("File",fileSchema)
 export default File

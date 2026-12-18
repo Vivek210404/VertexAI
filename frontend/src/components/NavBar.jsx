@@ -1,14 +1,12 @@
 import { ChevronDown, LogOut } from "lucide-react";
-import React from "react";
 import { useState } from "react";
-import { useEffect } from "react";
 import { FiMoon } from "react-icons/fi";
 import { IoSunnyOutline } from "react-icons/io5";
 import { useDispatch, useSelector } from "react-redux";
 import { logout } from "../features/logout";
 import { setUserdata } from "../redux/userSlice";
 function NavBar() {
-  const [isDark, setIsDark] = useState(true);
+  const [isDark, setIsDark] = useState(() => document.documentElement.classList.contains("dark"));
   const [menuOpen, setMenuOpen] = useState(false);
   const dispatch = useDispatch();
   const { userData } = useSelector((state) => state.user);
@@ -26,19 +24,11 @@ function NavBar() {
     else window.alert("Logout failed. Please try again.");
   };
 
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const theme = window.localStorage.getItem("theme");
-    const dark = theme ? theme == "dark" : true;
-    document.documentElement.classList.toggle("dark", dark);
-    setIsDark(dark);
-  }, []);
-
   const toggleTheme = () => {
     const next = !isDark;
     setIsDark(next);
     document.documentElement.classList.toggle("dark", next);
-    window.localStorage.setItem("theme", next ? "dark" : "light");
+    try { window.localStorage.setItem("theme", next ? "dark" : "light") } catch { /* Storage disabled */ }
   };
 
   return (
@@ -57,7 +47,7 @@ function NavBar() {
           {isDark ? <FiMoon size={18} /> : <IoSunnyOutline size={18} />}
         </button>
 
-        <div className='relative ml-1"'>
+        <div className='relative ml-1'>
           <button
             onClick={() => setMenuOpen((p) => !p)}
             className="flex items-center gap-2 pl-1.5 pr-2 h-10 rounded-lg hover:bg-slate-100 dark:hover:bg-white/[0.06] transition-colors duration-150"

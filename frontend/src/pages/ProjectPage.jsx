@@ -27,7 +27,11 @@ function indexFiles(nodes, files = new Map()) {
 
 function patchFile(nodes, saved) {
   return nodes.map(node => {
-    if (node._id === saved._id) return { ...node, ...saved }
+    if (node._id === saved._id) {
+      // A later tree refresh can arrive first while a save response is in transit.
+      if (node.updatedAt && saved.updatedAt && node.updatedAt > saved.updatedAt) return node
+      return { ...node, ...saved }
+    }
     if (!node.children?.length) return node
     return { ...node, children: patchFile(node.children, saved) }
   })
@@ -36,15 +40,19 @@ function patchFile(nodes, saved) {
 function ProjectPage() {
   const { id } = useParams()
   const [showExplorer, setShowExplorer] = useState(true)
-  const [showAiChat, setShowAiChat] = useState(true)
+  const [showAiChat, setShowAiChat] = useState(() => window.innerWidth >= 1024)
   const [showPreview, setShowPreview] = useState(false)
   const [isPreviewFullScreen, setIsPreviewFullScreen] = useState(false)
   const [tree, setTree] = useState([])
+  const [loadError, setLoadError] = useState(false)
+  const [treeLoaded, setTreeLoaded] = useState(false)
   const [mobilePane, setMobilePane] = useState("explorer")
   const [tabIds, setTabIds] = useState([])
   const [activeId, setActiveId] = useState(null)
   const pendingLoad = useRef(null)
-  const [showBottomPanel, setShowBottomPanel] = useState(true)
+  const [showBottomPanel, setShowBottomPanel] = useState(
+    () => Boolean(import.meta.env.VITE_TERMINAL_SERVICE_URL || import.meta.env.VITE_TERMINAL_URL)
+  )
   const dispatch = useDispatch()
 
   // Explorer, Preview and the open tabs all read the same saved files.
@@ -59,23 +67,36 @@ function ProjectPage() {
       // AI events can start several refreshes before the first one finishes.
       if (pendingLoad.current !== request) return
       pendingLoad.current = null
+      setLoadError(!Array.isArray(data))
+      setTreeLoaded(true)
       if (Array.isArray(data)) setTree(data)
     })
   }, [id])
 
   useEffect(() => {
+    let mounted = true
     const handleGetProject = async () => {
       const data = await getProjectById(id)
-      dispatch(setCurrentProject(data?.project))
+      if (mounted) dispatch(setCurrentProject(data?.project ?? null))
     }
     handleGetProject()
     loadTree()
+    return () => {
+      mounted = false
+      pendingLoad.current = null
+    }
   }, [id, dispatch, loadTree])
+
+  const showEditor = (preview = false) => {
+    setMobilePane("editor")
+    setShowPreview(preview)
+    setIsPreviewFullScreen(false)
+  }
 
   const openFile = (file) => {
     setTabIds(ids => ids.includes(file._id) ? ids : [...ids, file._id])
     setActiveId(file._id)
-    setShowPreview(false)
+    showEditor()
   }
 
   const closeTab = (tabId) => {
@@ -96,7 +117,7 @@ function ProjectPage() {
       <div className='pointer-events-none absolute -top-20 right-1/4 h-80 w-80 rounded-full bg-violet-500/10 blur-[140px]' />
       <TopBar
         showPreview={showPreview}
-        setShowPreview={(setShowPreview)}
+        togglePreview={() => showEditor(!showPreview)}
       />
 
       <div className='flex flex-1  overflow-hidden'>
@@ -119,6 +140,8 @@ function ProjectPage() {
               <Explorer
                 projectId={id}
                 tree={tree}
+                loadError={loadError}
+                treeLoaded={treeLoaded}
                 openFile={openFile}
                 reloadTree={loadTree}
               />
@@ -133,28 +156,26 @@ function ProjectPage() {
 
           <div className='pointer-events-none absolute right-2 top-2 z-40 flex items-center gap-1.5 sm:right-4 sm:top-3 sm:gap-2'>
             {showPreview && (
-              <motion.div
+              <motion.button
                 initial={{ opacity: 0, scale: 0.9 }}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.9 }}
                 type="button"
                 onClick={() => setIsPreviewFullScreen((v) => !v)}
-                title={isPreviewFullScreen ? "Exit fullscreen" : "Fullscreen preview"}
+                title="Fullscreen preview"
                 className="pointer-events-auto flex items-center justify-center rounded-lg border border-white/10 bg-[#111113]/95 p-1.5 text-zinc-400 shadow-lg shadow-black/40 backdrop-blur hover:text-white sm:p-2"
 
               >
-                {isPreviewFullScreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-              </motion.div>
+                <Maximize2 size={13} />
+              </motion.button>
             )}
 
             <div
               className="pointer-events-auto flex items-center gap-0.5 rounded-lg border border-white/10 bg-[#111113]/95 p-1 shadow-lg shadow-black/40 backdrop-blur"
             >
               <button
-                onClick={() => {
-                  setShowPreview(false);
-                  setIsPreviewFullScreen(false);
-                }}
+                aria-label="Editor"
+                onClick={() => showEditor()}
                 className={`relative flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors sm:px-3 sm:py-1.5 sm:text-xs ${!showPreview ? "text-white" : "text-zinc-500 hover:text-zinc-300"
                   }`}
               >
@@ -171,7 +192,8 @@ function ProjectPage() {
 
               </button>
               <button
-                onClick={() => setShowPreview(true)}
+                aria-label="Preview"
+                onClick={() => showEditor(true)}
                 className={`relative flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors sm:px-3 sm:py-1.5 sm:text-xs ${showPreview ? "text-white" : "text-zinc-500 hover:text-zinc-300"
                   }`}
               >
@@ -195,7 +217,20 @@ function ProjectPage() {
 
 
           <div className='flex min-h-0 flex-1 overflow-hidden'>
-            {showPreview && <Preview tree={tree} />}
+            {showPreview && (
+              <div className={isPreviewFullScreen ? "fixed inset-0 z-[100] bg-white" : "min-w-0 flex-1"}>
+                <Preview tree={tree} />
+                {isPreviewFullScreen && (
+                  <button
+                    title="Exit fullscreen"
+                    onClick={() => setIsPreviewFullScreen(false)}
+                    className="absolute right-2 top-2 z-[110] rounded-lg border border-white/10 bg-[#111113]/95 px-2.5 py-1.5 text-zinc-300 shadow-lg hover:text-white"
+                  >
+                    <Minimize2 size={13} />
+                  </button>
+                )}
+              </div>
+            )}
             <div className={showPreview ? "hidden" : "flex min-w-0 flex-1"}>
               <Editor
                 key={id}
@@ -204,38 +239,10 @@ function ProjectPage() {
                 openFile={openFile}
                 closeTab={closeTab}
                 fileSaved={fileSaved}
+                reloadTree={loadTree}
               />
             </div>
           </div>
-
-
-          <AnimatePresence>
-            {showPreview && isPreviewFullScreen && (
-              <motion.div
-                initial={{ opacity: 0, scale: 0.98 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.98 }}
-                transition={{ duration: 0.18, ease: "easeOut" }}
-                className="fixed inset-0 z-[100] bg-white"
-
-              >
-
-                <Preview tree={tree} />
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.9 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.9 }}
-                  type="button"
-                  onClick={() => setIsPreviewFullScreen(false)}
-
-                  className="absolute right-2 top-2 z-[110] flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#111113]/95 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 shadow-lg shadow-black/40 backdrop-blur hover:text-white sm:right-4 sm:top-3 sm:px-3 sm:text-xs"
-
-                >
-                  <Minimize2 size={13} />
-                </motion.div>
-              </motion.div>
-            )}
-          </AnimatePresence>
 
 
           <AnimatePresence>
@@ -253,15 +260,8 @@ function ProjectPage() {
 
         </div>
 
-        <div className={`${mobilePane === "chat" ? "flex" : "hidden"} w-full md:flex md:w-auto`}>
-          <AnimatePresence initial={false}>
-            {showAiChat && (
-              <AiChat
-                projectId={id}
-                reloadTree={loadTree}
-              />
-            )}
-          </AnimatePresence>
+        <div className={`${mobilePane === "chat" && showAiChat ? "flex" : "hidden"} w-full ${showAiChat ? "md:flex" : "md:hidden"} md:w-auto`}>
+          <AiChat projectId={id} reloadTree={loadTree} />
         </div>
       </div>
 
@@ -281,7 +281,7 @@ function ProjectPage() {
         </button>
 
         <button  onClick={() => {
-            setMobilePane("editor")
+            showEditor()
           }}
           className={`flex flex-col items-center gap-1 px-4 py-1 text-[11px] font-medium transition-colors ${mobilePane === "editor" ? "text-white" : "text-zinc-500"
             }`}
@@ -306,9 +306,10 @@ function ProjectPage() {
 
         <button
          onClick={() => {
-            setShowBottomPanel(v=>!v)
+            setShowBottomPanel(mobilePane !== "editor" || !showBottomPanel)
+            setMobilePane("editor")
           }}
-          className={`flex flex-col items-center gap-1 px-4 py-1 text-[11px] font-medium transition-colors ${showBottomPanel? "text-white" : "text-zinc-500"
+          className={`flex flex-col items-center gap-1 px-4 py-1 text-[11px] font-medium transition-colors ${mobilePane === "editor" && showBottomPanel ? "text-white" : "text-zinc-500"
             }`}
 
         >

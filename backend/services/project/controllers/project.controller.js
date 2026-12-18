@@ -1,178 +1,72 @@
-import redis from "../../../shared/redis/redis.js";
-import Project from "../models/project.model.js";
+import Project from "../models/project.model.js"
 
-// Create Project
-export const createProject = async (req,res) => {
-    try {
-        const userId = req.headers["x-user-id"];
-        if (!userId) return res.status(401).json({success: false,message: "User ID is required",});
+const projectFilter = req => ({ _id: req.params.id, owner: req.headers["x-user-id"] })
+const notFound = res => res.status(404).json({ success: false, message: "Project not found" })
 
-        const {name, description}=req.body;
-        const project = await Project.create({
-            owner: userId,
-            name,
-            description
-        });
+export const createProject = async (req, res) => {
+  const { name, description } = req.body ?? {}
+  if (typeof name !== "string" || !name.trim()) {
+    return res.status(400).json({ success: false, message: "Project name is required" })
+  }
+  if (description !== undefined && typeof description !== "string") {
+    return res.status(400).json({ success: false, message: "Description must be text" })
+  }
 
-        // implementing redis
-        const key=`projects-${userId}`;
-
-        await redis.del(key);
-
-        return res.status(201).json({success: true,project});
-    
-    } catch (error) {
-        return res.status(500).json({success: false,message: error.message});
-    }
+  const project = await Project.create({
+    owner: req.headers["x-user-id"],
+    name: name.trim(),
+    description
+  })
+  return res.status(201).json({ success: true, project })
 }
 
-
-// Get all projects
+// Query the indexed collection so that opening, starring or deleting a project
+// is immediately reflected in both lists, even if Redis is unavailable.
 export const getProjects = async (req, res) => {
-  try {
-    const userId =req.headers["x-user-id"];
+  const projects = await Project.find({ owner: req.headers["x-user-id"] }).sort({ updatedAt: -1 })
+  return res.json(projects)
+}
 
-    if (!userId) return res.status(401).json({success: false,message: "User ID is required"});
-
-    // store the projcts in redis also
-    const key=`projects-${userId}`;
-    let result=await redis.get(key);
-    if(result){
-        return res.status(200).json(JSON.parse(result));
-    }
-
-    const projects =await Project.find({owner: userId}).sort({updatedAt: -1,});
-
-    await redis.set(key,JSON.stringify(projects));
-
-    return res.status(200).json(projects);
-
-  } catch (error) {
-    return res.status(500).json({success: false,message: error.message});
-  }
-};
-
-
-// Get project by id
-export const getProjectById = async (req, res) => {
-  try {
-    const userId =req.headers["x-user-id"];
-
-    if (!userId) {
-      return res.status(401).json({success: false,message: "User ID is required"});
-    }
-
-    const project =await Project.findOne({_id: req.params.id,owner: userId});
-
-    if (!project) {
-      return res.status(404).json({success: false,message: "Project not found"});
-    }
-
-    project.lastOpenedAt =new Date();
-
-    await project.save();
-
-    return res.json({success: true,project});
-  } catch (error) {
-    return res.status(500).json({success: false,message: error.message});
-  }
-};
-
-
-// Get Starred Projects
 export const getStarredProjects = async (req, res) => {
-  try {
-    const userId =req.headers["x-user-id"];
+  const projects = await Project.find({ owner: req.headers["x-user-id"], starred: true })
+    .sort({ updatedAt: -1 })
+  return res.json({ success: true, projects })
+}
 
-    if (!userId) {
-      return res.status(401).json({success: false,message: "User ID is required"});
-    }
+// Internal ownership checks must not change the dashboard's last-opened order.
+export const checkProjectAccess = async (req, res) => {
+  const project = await Project.findOne(projectFilter(req), "_id name")
+  if (!project) return notFound(res)
+  return res.json({ success: true, project })
+}
 
-    // implementing redis
-    const key=`starred-projects-v2-${userId}`;
-    let result=await redis.get(key);
-    if(result){
-        return res.status(200).json(JSON.parse(result));
-    }
+export const getProjectById = async (req, res) => {
+  const project = await Project.findOneAndUpdate(
+    projectFilter(req),
+    { $set: { lastOpenedAt: new Date() } },
+    { returnDocument: "after" }
+  )
+  if (!project) return notFound(res)
+  return res.json({ success: true, project })
+}
 
-    const projects =await Project.find({owner: userId,starred: true}).sort({updatedAt: -1});
-
-    await redis.set(key,JSON.stringify(projects));
-
-    return res.json({success: true,projects,});
-
-  } catch (error) {
-    return res.status(500).json({success: false,message: error.message});
-  }
-};
-
-
-// Toggle Starred
 export const toggleProjectStar = async (req, res) => {
-  try {
-    const userId =req.headers["x-user-id"];
+  // Invert atomically so simultaneous requests cannot lose one toggle.
+  const project = await Project.findOneAndUpdate(
+    projectFilter(req),
+    [{ $set: { starred: { $not: ["$starred"] } } }],
+    { updatePipeline: true, returnDocument: "after" }
+  )
+  if (!project) return notFound(res)
+  return res.json({
+    success: true,
+    message: project.starred ? "Project starred successfully" : "Project unstarred successfully",
+    project
+  })
+}
 
-    if (!userId) {
-      return res.status(401).json({success: false,message: "User ID is required"});
-    }
-
-    const project =await Project.findOne({_id: req.params.id,owner: userId});
-
-    if (!project) {
-      return res.status(404).json({success: false,message: "Project not found"});
-    }
-
-    project.starred =!project.starred;
-
-    await project.save();
-
-    const key=`starred-projects-v2-${userId}`;
-    await redis.del(key);
-    await redis.del(`projects-${userId}`)
-
-    return res.json({
-      success: true,
-      message:
-        project.starred
-          ? "Project starred successfully"
-          : "Project unstarred successfully",
-
-      project,
-    });
-
-  } catch (error) {
-    return res.status(500).json({success: false,message: error.message});
-  }
-};
-
-
-// Delete Project
 export const deleteProject = async (req, res) => {
-  try {
-    const userId =req.headers["x-user-id"];
-
-    if (!userId) {
-      return res.status(401).json({success: false,message: "User ID is required"});
-    }
-
-    const project =await Project.findOneAndDelete({_id: req.params.id,owner: userId});
-
-    if (!project) {
-      return res.status(404).json({
-        success: false,
-        message: "Project not found",
-      });
-    }
-
-    await redis.del(`projects-${userId}`, `starred-projects-v2-${userId}`);
-
-    return res.json({
-      success: true,
-      message: "Project deleted successfully",
-      projectId: project._id,
-    });
-
-  } catch (error) {
-    return res.status(500).json({success: false,message: error.message});
-  }
-};
+  const project = await Project.findOneAndDelete(projectFilter(req))
+  if (!project) return notFound(res)
+  return res.json({ success: true, message: "Project deleted successfully", projectId: project._id })
+}
